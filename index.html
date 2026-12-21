@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Atlas City Engine — Phase 1</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="./style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <h1>ATLAS CITY</h1>
+    <span class="badge">PHASE 1</span>
+  </div>
+  <div class="mode-tabs">
+    <button class="mtab active" id="tabMapBtn">Map Picker</button>
+    <button class="mtab" id="tab3DBtn">3D City</button>
+  </div>
+</header>
+
+<!-- VIEW A: Map Snapshot Picker + Coordinates/GeoJSON Loader -->
+<section id="mapView" class="view active">
+  <div id="leafletMap"></div>
+
+  <div class="picker-sheet">
+    <div class="preset-row" id="cityPresets">
+      <button class="pill active" data-city="lagos">VI Lagos</button>
+      <button class="pill" data-city="abuja">Abuja CBD</button>
+      <button class="pill" data-city="porto">Porto</button>
+      <button class="pill" data-city="tokyo">Tokyo</button>
+      <button class="pill" data-city="stockholm">Stockholm</button>
+    </div>
+
+    <div class="inputs-grid">
+      <label>Lat <input type="number" id="latIn" step="0.0001" value="6.4281"></label>
+      <label>Lon <input type="number" id="lonIn" step="0.0001" value="3.4219"></label>
+      <label>Size (m)
+        <select id="sizeIn">
+          <option value="250">250m</option>
+          <option value="400" selected>400m</option>
+          <option value="600">600m</option>
+          <option value="900">900m</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="action-row">
+      <button class="btn primary" id="extractBtn">Extract &amp; Build 3D</button>
+      <label class="btn file-btn">Load File
+        <input type="file" id="fileIn" accept=".json,.geojson,.city.json" hidden>
+      </label>
+      <button class="btn" id="exportBtn" disabled>Save .city.json</button>
+    </div>
+
+    <div class="status-line" id="statusLine">Drag the map or pick a benchmark city, then tap Extract &amp; Build 3D.</div>
+  </div>
+</section>
+
+<!-- VIEW B: Live 3D WebGL City Viewport -->
+<section id="view3D" class="view">
+  <canvas id="glCanvas"></canvas>
+  <div class="hud-stats">
+    <div><b id="fpsNum">--</b> FPS · <span id="msNum">--</span> ms</div>
+    <div class="sub" id="meshStats">No snapshot loaded yet</div>
+  </div>
+  <div class="hud-tools">
+    <button class="tool-btn" id="moodBtn">Golden</button>
+    <button class="tool-btn" id="wireBtn">Wire</button>
+    <button class="tool-btn" id="resetCamBtn">Reset</button>
+  </div>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
