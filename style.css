@@ -1,0 +1,73 @@
+:root {
+  --bg:#0b0e14; --panel:rgba(13,17,25,0.92); --border:rgba(255,255,255,0.13);
+  --accent:#e5a567; --cyan:#67e8f9; --green:#34d399; --text:#f2efe9; --muted:#9aa5b5;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+}
+* { box-sizing:border-box; margin:0; padding:0; -webkit-tap-highlight-color:transparent; }
+html,body { height:100%; height:100dvh; overflow:hidden; background:var(--bg); color:var(--text); font-family:var(--sans); }
+
+.topbar {
+  height:48px; display:flex; align-items:center; justify-content:space-between; padding:0 12px;
+  background:#0e131d; border-bottom:1px solid var(--border); position:relative; z-index:20;
+}
+.brand { display:flex; align-items:center; gap:7px; }
+.brand h1 { font-size:13px; font-weight:750; letter-spacing:.06em; }
+.badge { font-family:var(--mono); font-size:9px; font-weight:700; padding:2px 6px; border-radius:999px; background:rgba(229,165,103,.18); color:#f8c794; border:1px solid rgba(229,165,103,.45); }
+.mode-tabs { display:flex; background:#090c12; border:1px solid var(--border); border-radius:8px; padding:2px; gap:2px; }
+.mtab { border:none; background:transparent; color:var(--muted); font-size:11px; font-weight:650; padding:5px 11px; border-radius:6px; cursor:pointer; }
+.mtab.active { background:#1e293b; color:#fff; }
+
+.view { position:fixed; top:48px; left:0; right:0; bottom:0; display:none; }
+.view.active { display:block; }
+
+#leafletMap { width:100%; height:100%; z-index:1; background:#141a24; }
+.picker-sheet {
+  position:fixed; left:8px; right:8px; bottom:8px; z-index:15; max-width:520px; margin:0 auto;
+  background:var(--panel); backdrop-filter:blur(12px); border:1px solid var(--border);
+  border-radius:14px; padding:10px; display:flex; flex-direction:column; gap:8px;
+  box-shadow:0 10px 28px rgba(0,0,0,.5);
+}
+.preset-row { display:flex; gap:5px; overflow-x:auto; scrollbar-width:none; }
+.preset-row::-webkit-scrollbar { display:none; }
+.pill {
+  flex-shrink:0; border:1px solid var(--border); background:#131a26; color:#cbd5e1;
+  font-size:11px; font-weight:600; padding:5px 10px; border-radius:999px; cursor:pointer;
+}
+.pill.active { background:rgba(229,165,103,.24); color:#ffe2be; border-color:rgba(229,165,103,.55); }
+
+.inputs-grid { display:grid; grid-template-columns:1fr 1fr 0.85fr; gap:6px; }
+.inputs-grid label { display:flex; flex-direction:column; gap:2px; font-size:9.5px; color:var(--muted); font-family:var(--mono); }
+.inputs-grid input, .inputs-grid select {
+  background:#0a0e15; border:1px solid var(--border); color:#fff; border-radius:7px;
+  padding:6px 7px; font-size:12px; font-family:var(--mono); width:100%;
+}
+
+.action-row { display:grid; grid-template-columns:1.5fr 0.85fr 1fr; gap:6px; }
+.btn {
+  border:1px solid var(--border); background:#182130; color:#e5ecf5; font-size:11px;
+  font-weight:700; padding:8px 8px; border-radius:8px; cursor:pointer; text-align:center;
+}
+.btn.primary { background:linear-gradient(135deg,#d99252,#b56d32); color:#fff; border-color:#f0b984; }
+.btn:disabled { opacity:.4; cursor:not-allowed; }
+.file-btn { display:flex; align-items:center; justify-content:center; }
+
+.status-line { font-family:var(--mono); font-size:10px; color:#cbd5e1; line-height:1.35; }
+
+#glCanvas { width:100%; height:100%; display:block; touch-action:none; }
+.hud-stats {
+  position:fixed; top:58px; left:10px; z-index:10; pointer-events:none;
+  background:var(--panel); border:1px solid var(--border); border-radius:9px;
+  padding:6px 10px; font-family:var(--mono); font-size:11px;
+}
+.hud-stats b { color:var(--green); }
+.hud-stats .sub { font-size:9.5px; color:var(--muted); margin-top:2px; }
+
+.hud-tools {
+  position:fixed; top:58px; right:10px; z-index:10; display:flex; gap:5px;
+}
+.tool-btn {
+  background:var(--panel); border:1px solid var(--border); color:#e6eef8;
+  font-size:10.5px; font-weight:700; padding:6px 10px; border-radius:8px; cursor:pointer;
+}
+.tool-btn.active { border-color:var(--accent); color:#ffd8b0; }
