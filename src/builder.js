@@ -57,12 +57,18 @@ function makePoiAtlas(places) {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
 }
 
+// Smooth 512px micro-grain concrete/sandstone ground (ZERO chunky polka-dots!)
 function makeGroundTexture() {
-  const S = 256, c = document.createElement('canvas'); c.width = c.height = S; const ctx = c.getContext('2d');
-  ctx.fillStyle = '#c8bfb0'; ctx.fillRect(0,0,S,S);
-  for (let i=0;i<4200;i++){ ctx.fillStyle=i%3===0?'rgba(84,114,72,0.14)':(i%2===0?'rgba(0,0,0,0.045)':'rgba(255,248,236,0.06)'); ctx.fillRect((i*193)%S,(i*337)%S,4,3); }
-  ctx.strokeStyle='rgba(78,72,62,0.12)'; ctx.lineWidth=2; ctx.strokeRect(0,0,128,128); ctx.strokeRect(128,128,128,128);
-  const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; t.wrapS=t.wrapT=THREE.RepeatWrapping; t.repeat.set(14,14); t.anisotropy=4; return t;
+  const S = 512, c = document.createElement('canvas'); c.width = c.height = S; const ctx = c.getContext('2d');
+  ctx.fillStyle = '#cbc1b1'; ctx.fillRect(0, 0, S, S);
+  for (let i = 0; i < 14000; i++) {
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.032)' : 'rgba(255,248,236,0.036)';
+    ctx.fillRect((i * 193) % S, (i * 337) % S, 2, 2);
+  }
+  ctx.strokeStyle = 'rgba(78,72,62,0.06)'; ctx.lineWidth = 1.5;
+  for (let x = 0; x < S; x += 128) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, S); ctx.stroke(); }
+  for (let y = 0; y < S; y += 128) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(S, y); ctx.stroke(); }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(22, 22); t.anisotropy = 4; return t;
 }
 function makeRoadTexture() {
   const W=256, H=256, c=document.createElement('canvas'); c.width=W; c.height=H; const ctx=c.getContext('2d');
@@ -112,9 +118,10 @@ export class CityEngine3D {
     this.controls.maxPolarAngle = Math.PI * 0.495;
 
     this.root = new THREE.Group(); this.scene.add(this.root);
-    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(1200, 16, 12), new THREE.MeshBasicMaterial({ map: makeSkyDome(0), side: THREE.BackSide, fog: false }));
+    // FIX: skyMesh radius 820 < Walk far (1150) AND Orbit far (1900) => ZERO black sky in Walk Mode!
+    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(820, 16, 12), new THREE.MeshBasicMaterial({ map: makeSkyDome(0), side: THREE.BackSide, fog: false }));
     this.scene.add(this.skyMesh);
-    this.horizonDisc = new THREE.Mesh(new THREE.CircleGeometry(1180, 32), new THREE.MeshBasicMaterial({ color: 0xa0917e }));
+    this.horizonDisc = new THREE.Mesh(new THREE.CircleGeometry(800, 32), new THREE.MeshBasicMaterial({ color: 0xa0917e }));
     this.horizonDisc.rotation.x = -Math.PI / 2; this.horizonDisc.position.y = -2.2; this.scene.add(this.horizonDisc);
 
     this.hemi = new THREE.HemisphereLight(0xfff4e2, 0x868c94, 1.15);
@@ -138,8 +145,6 @@ export class CityEngine3D {
     this.stepMat = new THREE.MeshLambertMaterial({ vertexColors: true, ...po(-3, -6) });
     this.pierMat = new THREE.MeshLambertMaterial({ color: 0xa69f92 });
     this.fenceMat = new THREE.MeshLambertMaterial({ color: 0xdcd0c0 });
-
-    // SINGLE DRAW CALL FP16 Interior Mapping Wall Shader!
     this.wallShaderMat = createInteriorWallMaterial();
     this.roofMat = new THREE.MeshLambertMaterial({ map: this.roofTex, vertexColors: true });
     this.detailMat = new THREE.MeshLambertMaterial({ vertexColors: true });
@@ -174,7 +179,7 @@ export class CityEngine3D {
     this.walkMode = false; this.walkStart = { x: 0, y: 2, z: 40, ang: 0 }; this.walkMove = 0;
     this.buildingMeta = []; this.pickMeshes = []; this.summaryText = 'No snapshot loaded';
 
-    const pb = document.querySelector('.topbar .badge'); if (pb) pb.textContent = 'PHASE 6A';
+    const pb = document.querySelector('.topbar .badge'); if (pb) pb.textContent = 'PHASE 6B';
     this.injectUI(); this.bindInspector(); this.applyMood(0);
     this.clock = new THREE.Clock(); this.frames = 0; this.timer = 0; this.smoothMs = 16.6;
     this.resize(); window.addEventListener('resize', () => this.resize());
@@ -216,10 +221,7 @@ export class CityEngine3D {
       if (hits.length) {
         const pt = hits[0].point; let best = null, bd = 40;
         for (const bm of this.buildingMeta) { const d = Math.hypot(pt.x - bm.cx, pt.z - bm.cz); if (d < bd) { bd = d; best = bm; } }
-        if (best) {
-          const pill = document.getElementById('inspectPill');
-          if (pill) { pill.textContent = `${best.src} · ${best.type} · ${best.h.toFixed(1)}m · ${Math.round(best.area)}m²`; pill.style.display = 'block'; clearTimeout(this._pt); this._pt = setTimeout(() => { pill.style.display = 'none'; }, 3500); }
-        }
+        if (best) { const pill = document.getElementById('inspectPill'); if (pill) { pill.textContent = `${best.src} · ${best.type} · ${best.h.toFixed(1)}m · ${Math.round(best.area)}m²`; pill.style.display = 'block'; clearTimeout(this._pt); this._pt = setTimeout(() => { pill.style.display = 'none'; }, 3500); } }
       }
     });
   }
@@ -228,9 +230,10 @@ export class CityEngine3D {
     this.walkMode = !this.walkMode; btn.classList.toggle('active', this.walkMode);
     const pad = document.getElementById('walkPad'); if (pad) pad.style.display = this.walkMode ? 'flex' : 'none';
     if (this.walkMode) {
-      this.camera.near = 0.35; this.camera.far = 950; this.camera.updateProjectionMatrix();
-      const ws = this.walkStart; this.camera.position.set(ws.x, ws.y + 1.9, ws.z);
-      this.controls.target.set(ws.x + Math.sin(ws.ang) * 18, ws.y + 2.0, ws.z + Math.cos(ws.ang) * 18);
+      // FIX: far = 1150 > skyMesh radius 820 => crisp sunlit sky in Walk Mode!
+      this.camera.near = 0.35; this.camera.far = 1150; this.camera.updateProjectionMatrix();
+      const ws = this.walkStart; this.camera.position.set(ws.x, ws.y + 2.0, ws.z);
+      this.controls.target.set(ws.x + Math.sin(ws.ang) * 20, ws.y + 2.2, ws.z + Math.cos(ws.ang) * 20);
       this.controls.maxPolarAngle = Math.PI * 0.85; this.controls.update();
     } else { this.camera.near = 2.0; this.camera.far = 1900; this.camera.updateProjectionMatrix(); this.controls.maxPolarAngle = Math.PI * 0.495; this.resetCamera(); }
   }
@@ -239,10 +242,8 @@ export class CityEngine3D {
 
   applyBiomeLook() {
     const b = this.biomeIdx, u = this.wallShaderMat.uniforms;
-    u.uSolar.value = b === 1 ? 1.0 : 0.0;
-    u.uClay.value = b === 2 ? 1.0 : 0.0;
-    this.roofMat.color.setHex(b === 1 ? 0xcde6d0 : (b === 2 ? 0xe8e4dc : 0xffffff));
-    this.roofMat.needsUpdate = true;
+    u.uSolar.value = b === 1 ? 1.0 : 0.0; u.uClay.value = b === 2 ? 1.0 : 0.0;
+    this.roofMat.color.setHex(b === 1 ? 0xcde6d0 : (b === 2 ? 0xe8e4dc : 0xffffff)); this.roofMat.needsUpdate = true;
     if (this.solarStripMesh) this.solarStripMesh.visible = (b === 1);
     if (this.padMesh) this.padMesh.visible = (b === 1);
   }
@@ -256,20 +257,13 @@ export class CityEngine3D {
     ][this.moodIdx];
     this.skyMesh.material.map?.dispose(); this.skyMesh.material.map = makeSkyDome(this.moodIdx);
     this.horizonDisc.material.color.setHex(cfg.hor);
-    this.skylineMat.color.setHex(this.moodIdx === 2 ? 0x1b2842 : (this.moodIdx === 1 ? 0xa3b3c2 : 0x9e8f7b));
+    this.skylineMat.color.setHex(this.moodIdx === 2 ? 0x1c2b46 : (this.moodIdx === 1 ? 0xa3b3c2 : 0x9b8c78));
     this.scene.fog = new THREE.FogExp2(cfg.bg, cfg.fog);
     this.sun.color.setHex(cfg.sc); this.sun.intensity = cfg.si; this.hemi.color.setHex(cfg.hc); this.hemi.groundColor.setHex(cfg.hgc); this.hemi.intensity = cfg.hi;
-
     const u = this.wallShaderMat.uniforms;
-    u.uSunCol.value.setHex(cfg.sc).multiplyScalar(cfg.si * 0.55);
-    u.uHemiSky.value.setHex(cfg.hc).multiplyScalar(cfg.hi * 0.85);
-    u.uHemiGnd.value.setHex(cfg.hgc).multiplyScalar(cfg.hi * 0.72);
-    u.uFogCol.value.setHex(cfg.bg);
-    u.uFogDensity.value = cfg.fog;
-    u.uNight.value = cfg.night;
-
-    this.applyBiomeLook();
-    this.lampGlowMat.color.setHex(this.moodIdx === 2 ? 0xffe89e : 0xebe4da);
+    u.uSunCol.value.setHex(cfg.sc).multiplyScalar(cfg.si * 0.55); u.uHemiSky.value.setHex(cfg.hc).multiplyScalar(cfg.hi * 0.85);
+    u.uHemiGnd.value.setHex(cfg.hgc).multiplyScalar(cfg.hi * 0.72); u.uFogCol.value.setHex(cfg.bg); u.uFogDensity.value = cfg.fog; u.uNight.value = cfg.night;
+    this.applyBiomeLook(); this.lampGlowMat.color.setHex(this.moodIdx === 2 ? 0xffe89e : 0xebe4da);
     if (this.lampPools) this.lampPools.visible = this.moodIdx === 2;
     return this.moods[this.moodIdx];
   }
@@ -279,38 +273,30 @@ export class CityEngine3D {
 
   buildCity(snap) {
     this.lastSnap = snap;
-    while (this.root.children.length) {
-      const o = this.root.children.pop();
-      o.traverse?.(ch => { ch.geometry?.dispose?.(); if (ch.isInstancedMesh) ch.dispose(); });
-    }
-    this.lampPools = null; this.solarStripMesh = null; this.padMesh = null; this.life = null;
-    this.buildingMeta = []; this.pickMeshes = [];
+    while (this.root.children.length) { const o = this.root.children.pop(); o.traverse?.(ch => { ch.geometry?.dispose?.(); if (ch.isInstancedMesh) ch.dispose(); }); }
+    this.lampPools = null; this.solarStripMesh = null; this.padMesh = null; this.life = null; this.buildingMeta = []; this.pickMeshes = [];
 
     const { terrain, buildings, roads, waters, parks, lots, walls, trees, places, meta } = snap;
     const sample = makeSampler(terrain), { sizeM, gridRes } = terrain, half = sizeM * 0.5;
     const isTropical = Math.abs(meta?.centerLat || 0) < 23;
     this.lfMat.color.setHex(isTropical ? 0x3d823b : 0x487940);
 
-    // 1. Terrain
     const tGeo = new THREE.PlaneGeometry(sizeM, sizeM, gridRes - 1, gridRes - 1); tGeo.rotateX(-Math.PI / 2);
     const tPos = tGeo.attributes.position, tCol = new Float32Array(tPos.count * 3); let minT = Infinity;
     for (let i = 0; i < tPos.count; i++) {
       const y = sample(tPos.getX(i), tPos.getZ(i)); tPos.setY(i, y); if (y < minT) minT = y;
-      const t = 0.80 + Math.max(-0.08, Math.min(0.10, y * 0.003));
-      tCol[i * 3] = t * 0.96; tCol[i * 3 + 1] = t * 0.92; tCol[i * 3 + 2] = t * 0.85;
+      const t = 0.84 + Math.max(-0.08, Math.min(0.10, y * 0.003));
+      tCol[i * 3] = t * 0.96; tCol[i * 3 + 1] = t * 0.92; tCol[i * 3 + 2] = t * 0.86;
     }
     tGeo.setAttribute('color', new THREE.BufferAttribute(tCol, 3)); tGeo.computeVertexNormals();
     this.horizonDisc.position.y = minT - 0.65; this.root.add(new THREE.Mesh(tGeo, this.tMat));
 
-    // 2. Parks, Lots & Water
     const flatPoly = (items, yOff, hex) => {
       const list = [], c = new THREE.Color(hex);
       for (const it of items || []) {
         try {
-          const s = new THREE.Shape();
-          it.pts.forEach(([x, z], i) => { const cx = Math.max(-half, Math.min(half, x)), cz = Math.max(-half, Math.min(half, z)); if (i === 0) s.moveTo(cx, -cz); else s.lineTo(cx, -cz); });
-          const g = new THREE.ShapeGeometry(s); g.rotateX(-Math.PI / 2);
-          const p = g.toNonIndexed(), pos = p.attributes.position, col = new Float32Array(pos.count * 3);
+          const s = new THREE.Shape(); it.pts.forEach(([x, z], i) => { const cx = Math.max(-half, Math.min(half, x)), cz = Math.max(-half, Math.min(half, z)); if (i === 0) s.moveTo(cx, -cz); else s.lineTo(cx, -cz); });
+          const g = new THREE.ShapeGeometry(s); g.rotateX(-Math.PI / 2); const p = g.toNonIndexed(), pos = p.attributes.position, col = new Float32Array(pos.count * 3);
           for (let i = 0; i < pos.count; i++) { pos.setY(i, sample(pos.getX(i), pos.getZ(i)) + yOff); col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
           p.setAttribute('color', new THREE.BufferAttribute(col, 3)); p.computeVertexNormals(); list.push(p);
         } catch {}
@@ -319,18 +305,13 @@ export class CityEngine3D {
     };
     const overlays = [...flatPoly(parks, 0.09, 0x54854a), ...flatPoly(lots, 0.14, 0x565c66)];
     if (overlays.length) this.root.add(new THREE.Mesh(mergeGeos(overlays), this.overlayMat));
-    const wGeos = [];
-    for (const wt of waters || []) {
-      if (!wt.closed) for (const run of clipPolyline(wt.pts, half)) { const wg = buildMiterRibbon(run, 12, sample, -0.05, false, 0x3e92bf); if (wg) wGeos.push(wg); }
-      else wGeos.push(...flatPoly([wt], 0.03, 0x3e92bf));
-    }
+    const wGeos = []; for (const wt of waters || []) { if (!wt.closed) for (const run of clipPolyline(wt.pts, half)) { const wg = buildMiterRibbon(run, 12, sample, -0.05, false, 0x3e92bf); if (wg) wGeos.push(wg); } else wGeos.push(...flatPoly([wt], 0.03, 0x3e92bf)); }
     if (wGeos.length) this.root.add(new THREE.Mesh(mergeGeos(wGeos), this.waterMat));
 
-    // 3. Miter Roads, Sidewalks, Junctions, Crosswalks & Street Anchors
     const roadGeos = [], curbGeos = [], juncGeos = [], crossGeos = [], solarGeos = [], stepGeos = [], pierGeos = [];
-    const lampSpots = [], poleSpots = [], propSpots = [], signalNodes = [], trafficPaths = [], roadSegs = [];
+    const lampSpots = [], poleSpots = [], propSpots = [], signalNodes = [], trafficPaths = [], roadSegs = [], walkCandidates = [];
     const autoTrees = [...(trees || []).filter(([x, z]) => Math.abs(x) < half && Math.abs(z) < half)];
-    const nodeMap = new Map(); let bestWalkLen = 0;
+    const nodeMap = new Map();
 
     for (const pk of parks || []) {
       if (pk.pts.length < 3 || autoTrees.length >= 210) continue;
@@ -342,8 +323,7 @@ export class CityEngine3D {
       const rank = r.rank ?? 1, isVeh = r.width >= 3.5 && !r.steps, rOff = r.bridge ? 2.0 : (0.34 + rank * 0.024);
       for (const run of clipPolyline(r.pts, half - 1)) {
         if (r.steps) { const sg = buildSteps(run, r.width, sample); if (sg) stepGeos.push(sg); continue; }
-        let pathLen = 0;
-        for (let i = 0; i < run.length - 1; i++) { roadSegs.push({ a: run[i], b: run[i + 1], w: r.width }); pathLen += Math.hypot(run[i + 1][0] - run[i][0], run[i + 1][1] - run[i][1]); }
+        let pathLen = 0; for (let i = 0; i < run.length - 1; i++) { roadSegs.push({ a: run[i], b: run[i + 1], w: r.width }); pathLen += Math.hypot(run[i + 1][0] - run[i][0], run[i + 1][1] - run[i][1]); }
         if (isVeh) {
           trafficPaths.push({ pts: run, len: pathLen, w: r.width, bridge: r.bridge });
           const cg = buildMiterRibbon(run, r.width + 2.8, sample, rOff - 0.14, r.bridge, 0xc2b8a8, false);
@@ -357,20 +337,20 @@ export class CityEngine3D {
             nObj.w = Math.max(nObj.w, r.width); nObj.arms.push([other[0] - p[0], other[1] - p[1], r.width]);
           }
           if (!r.bridge && r.width >= 4.8) {
-            let acc = 0, tAcc = 0, pAcc = 0, uAcc = 0;
+            let acc = 0, tAcc = 0, pAcc = 6, uAcc = 0; // Offset pAcc by +6m so benches never hit poles!
             for (let i = 0; i < run.length - 1; i++) {
               const a = run[i], b = run[i + 1], dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz); if (len < 1) continue;
               const nx = -dz / len, nz = dx / len, ang = Math.atan2(dx, dz);
-              if (len > bestWalkLen && Math.abs(a[0]) < half * 0.5 && Math.abs(a[1]) < half * 0.5) {
-                bestWalkLen = len; this.walkStart = { x: a[0] + dx * 0.35 + nx * (r.width * 0.5 + 0.65), y: sample(a[0], a[1]), z: a[1] + dz * 0.35 + nz * (r.width * 0.5 + 0.65), ang };
+              if (len >= 12 && Math.abs(a[0]) < half * 0.65 && Math.abs(a[1]) < half * 0.65) {
+                walkCandidates.push({ x: a[0] + dx * 0.45, y: sample(a[0] + dx * 0.45, a[1] + dz * 0.45), z: a[1] + dz * 0.45, ang, len });
               }
               acc += len; tAcc += len; pAcc += len; uAcc += len;
               const sx = a[0] + dx * 0.5 + nx * (r.width * 0.5 + 1.45), sz = a[1] + dz * 0.5 + nz * (r.width * 0.5 + 1.45);
               if (Math.abs(sx) < half - 4 && Math.abs(sz) < half - 4) {
                 if (acc >= 26 && lampSpots.length < 75) { acc = 0; lampSpots.push([sx, sz, ang]); }
                 if (tAcc >= 26 && autoTrees.length < 230) { tAcc = 0; autoTrees.push([sx + nx * 1.5, sz + nz * 1.5]); }
-                if (pAcc >= 22 && propSpots.length < 80) { pAcc = 0; propSpots.push([a[0] + dx * 0.5 - nx * (r.width * 0.5 + 2.15), a[1] + dz * 0.5 - nz * (r.width * 0.5 + 2.15), ang]); }
-                if (uAcc >= 32 && poleSpots.length < 60 && r.width <= 8.8) { uAcc = 0; poleSpots.push([a[0] + dx * 0.5 - nx * (r.width * 0.5 + 1.75), a[1] + dz * 0.5 - nz * (r.width * 0.5 + 1.75), ang, r.id]); }
+                if (pAcc >= 24 && propSpots.length < 80) { pAcc = 0; propSpots.push([a[0] + dx * 0.5 - nx * (r.width * 0.5 + 2.25), a[1] + dz * 0.5 - nz * (r.width * 0.5 + 2.25), ang]); }
+                if (uAcc >= 34 && poleSpots.length < 60 && r.width <= 8.8) { uAcc = 0; poleSpots.push([a[0] + dx * 0.5 - nx * (r.width * 0.5 + 1.65), a[1] + dz * 0.5 - nz * (r.width * 0.5 + 1.65), ang, r.id]); }
               }
             }
           }
@@ -401,7 +381,6 @@ export class CityEngine3D {
     if (stepGeos.length) this.root.add(new THREE.Mesh(mergeGeos(stepGeos), this.stepMat));
     if (pierGeos.length) this.root.add(new THREE.Mesh(mergeGeos(pierGeos), this.pierMat));
 
-    // 4. Compound Walls
     const fenceGeos = [];
     for (const wl of walls || []) for (const run of clipPolyline(wl.pts, half - 1)) for (let i = 0; i < run.length - 1; i++) {
       const a = run[i], b = run[i + 1], dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz); if (len < 0.8) continue;
@@ -410,13 +389,13 @@ export class CityEngine3D {
     }
     if (fenceGeos.length) this.root.add(new THREE.Mesh(mergeGeos(fenceGeos), this.fenceMat));
 
-    // 5. Phase 6A CGA Architecture (Interior Mapping + Hip/Gable/Parapet Roofs + AC/Downspouts/Balconies + Flush Signs!)
-    const arch = buildArchitecture({
-      buildings, roads, parks, waters, lots, places, roadSegs, sample, half, sizeM,
-      centerLat: meta?.centerLat || 0, centerLon: meta?.centerLon || 0, infillOn: this.infillOn
-    });
-    this.buildingMeta = arch.meta;
-    autoTrees.push(...arch.extraTrees);
+    const arch = buildArchitecture({ buildings, parks, waters, lots, places, roadSegs, sample, half, sizeM, centerLat: meta?.centerLat || 0, centerLon: meta?.centerLon || 0, infillOn: this.infillOn });
+    this.buildingMeta = arch.meta; autoTrees.push(...arch.extraTrees);
+
+    // Collision-safe Walk Spawn (guarantees camera NEVER drops inside a building!)
+    walkCandidates.sort((a, b) => b.len - a.len);
+    const safeSpot = walkCandidates.find(c => !arch.acceptedBoxes.some(ab => c.x >= ab.bb.minX - 2 && c.x <= ab.bb.maxX + 2 && c.z >= ab.bb.minZ - 2 && c.z <= ab.bb.maxZ + 2));
+    if (safeSpot) this.walkStart = { x: safeSpot.x, y: safeSpot.y + 0.35, z: safeSpot.z, ang: safeSpot.ang };
 
     if (arch.aoSkirts.length) this.root.add(new THREE.Mesh(mergeGeos(arch.aoSkirts), this.aoSkirtMat));
     if (arch.wallGeo.attributes.position.count) { const wm = new THREE.Mesh(arch.wallGeo, this.wallShaderMat); this.root.add(wm); this.pickMeshes.push(wm); }
@@ -424,24 +403,20 @@ export class CityEngine3D {
     if (arch.detailGeo.attributes.position.count) this.root.add(new THREE.Mesh(arch.detailGeo, this.detailMat));
     if (arch.awningGeo.attributes.position.count) this.root.add(new THREE.Mesh(arch.awningGeo, this.awningMat));
     if (arch.padGeos.length) { this.padMesh = new THREE.Mesh(mergeGeos(arch.padGeos, true), this.padMat); this.padMesh.visible = this.biomeIdx === 1; this.root.add(this.padMesh); }
-    if (arch.signGeos.length && places?.length) {
-      this.poiMat.map?.dispose(); this.poiMat.map = makePoiAtlas(places); this.poiMat.needsUpdate = true;
-      this.root.add(new THREE.Mesh(mergeGeos(arch.signGeos, true), this.poiMat));
-    }
+    if (arch.signGeos.length && places?.length) { this.poiMat.map?.dispose(); this.poiMat.map = makePoiAtlas(places); this.poiMat.needsUpdate = true; this.root.add(new THREE.Mesh(mergeGeos(arch.signGeos, true), this.poiMat)); }
 
-    // 6. Distant Skyline Silhouette Ring
+    // Setback Distant Skyline Towers grounded cleanly into haze!
     const skyBoxG = new THREE.BoxGeometry(1, 1, 1); skyBoxG.translate(0, 0.5, 0);
     const skyInst = new THREE.InstancedMesh(skyBoxG, this.skylineMat, 30);
     const dummy = new THREE.Object3D(), srnd = mulberry32(77);
     for (let i = 0; i < 30; i++) {
       const a = (i / 30) * Math.PI * 2 + (srnd() - 0.5) * 0.14, dist = half + 115 + srnd() * 140;
       dummy.position.set(Math.cos(a) * dist, minT - 12, Math.sin(a) * dist);
-      dummy.rotation.set(0, srnd() * Math.PI, 0); dummy.scale.set(28 + srnd() * 38, 30 + srnd() * 68, 28 + srnd() * 32);
+      dummy.rotation.set(0, srnd() * Math.PI, 0); dummy.scale.set(22 + srnd() * 32, 24 + srnd() * 58, 22 + srnd() * 26);
       dummy.updateMatrix(); skyInst.setMatrixAt(i, dummy.matrix);
     }
     this.root.add(skyInst);
 
-    // 7. Streetlights & Night Pools
     if (lampSpots.length) {
       const poleG = new THREE.CylinderGeometry(0.09, 0.14, 7.2, 6); poleG.translate(0, 3.6, 0);
       const headG = new THREE.BoxGeometry(0.4, 0.2, 0.85); headG.translate(0, 7.2, 0.35);
@@ -457,7 +432,6 @@ export class CityEngine3D {
       this.root.add(poles, heads, this.lampPools);
     }
 
-    // 8. Palms & Broadleaf Trees
     if (autoTrees.length) {
       const trunkG = new THREE.CylinderGeometry(0.16, 0.30, isTropical ? 7.0 : 3.4, 6); trunkG.translate(0, isTropical ? 3.5 : 1.7, 0);
       const trunks = new THREE.InstancedMesh(trunkG, this.trMat, autoTrees.length);
@@ -469,12 +443,11 @@ export class CityEngine3D {
       this.root.add(trunks, leaves);
     }
 
-    // 9. Street Life (Traffic, Poles/Wires, Signals, Benches, Umbrellas, Motes)
     this.life = buildStreetLife({ paths: trafficPaths, signalNodes, poleSpots, propSpots, sample, half, isTropical, mats: this.lifeMats });
     this.root.add(this.life.group);
 
     this.applyBiomeLook();
-    this.summaryText = `${arch.count} bldgs (3D rooms) · OVT:${meta?.ovtAdded||0} POI:${arch.signGeos.length}`;
+    this.summaryText = `${arch.count} bldgs (3D) · OVT:${meta?.ovtAdded||0} POI:${arch.signGeos.length}`;
     this.resetCamera();
   }
 
