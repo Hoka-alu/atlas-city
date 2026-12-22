@@ -1,15 +1,16 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { hashStr, mulberry32 } from './projection.js';
-import { clipPolyline, subdividePts, buildMiterRibbon, buildDisc, buildCrosswalk, buildSteps, distToSegment } from './roads.js';
+import { clipPolyline, subdividePts, buildMiterRibbon, buildDisc, buildCrosswalk, buildSteps } from './roads.js';
 import { buildStreetLife } from './life.js';
+import { createInteriorWallMaterial, makeStripedAwningTex, makeRoofTex } from './shaders.js';
+import { buildArchitecture } from './architecture.js';
 
 function mergeGeos(list, withUV = false) {
   const valid = list.filter(g => g?.attributes?.position?.count > 0);
   let total = 0; for (const g of valid) total += g.attributes.position.count;
   const pos = new Float32Array(total * 3), nor = new Float32Array(total * 3), col = new Float32Array(total * 3);
-  const uv = withUV ? new Float32Array(total * 2) : null;
-  let off = 0;
+  const uv = withUV ? new Float32Array(total * 2) : null; let off = 0;
   for (const g of valid) {
     const n = g.attributes.position.count;
     pos.set(g.attributes.position.array, off * 3); nor.set(g.attributes.normal.array, off * 3);
@@ -18,8 +19,7 @@ function mergeGeos(list, withUV = false) {
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(pos, 3)); out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-  out.setAttribute('color', new THREE.BufferAttribute(col, 3)); if (withUV) out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  return out;
+  out.setAttribute('color', new THREE.BufferAttribute(col, 3)); if (withUV) out.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); return out;
 }
 
 function makeSampler(terrain) {
@@ -36,61 +36,18 @@ function makeSampler(terrain) {
     }
   }
   return (x, z) => {
-    const fx = Math.max(0, Math.min(1, (x + half) / sizeM)) * (gridRes - 1);
-    const fz = Math.max(0, Math.min(1, (z + half) / sizeM)) * (gridRes - 1);
+    const fx = Math.max(0, Math.min(1, (x + half) / sizeM)) * (gridRes - 1), fz = Math.max(0, Math.min(1, (z + half) / sizeM)) * (gridRes - 1);
     const x0 = Math.floor(fx), z0 = Math.floor(fz), x1 = Math.min(gridRes - 1, x0 + 1), z1 = Math.min(gridRes - 1, z0 + 1);
     const tx = fx - x0, tz = fz - z0;
     return (clean[z0 * gridRes + x0] * (1 - tx) + clean[z0 * gridRes + x1] * tx) * (1 - tz) + (clean[z1 * gridRes + x0] * (1 - tx) + clean[z1 * gridRes + x1] * tx) * tz;
   };
 }
 
-function polyArea(pts) { let a = 0; for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p[0] * q[1] - q[0] * p[1]; } return Math.abs(a) * 0.5; }
-function pointInPoly(x, z, pts) {
-  let inside = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    const xi = pts[i][0], zi = pts[i][1], xj = pts[j][0], zj = pts[j][1];
-    if (((zi > z) !== (zj > z)) && (x < (xj - xi) * (z - zi) / ((zj - zi) || 1e-9) + xi)) inside = !inside;
-  }
-  return inside;
-}
-
-function makeArchTextures(style) {
-  const S = 512;
-  const draw = (em) => {
-    const c = document.createElement('canvas'); c.width = c.height = S; const ctx = c.getContext('2d');
-    const rnd = mulberry32(style==='office'?101:(style==='res'?202:(style==='mid'?303:404)));
-    if (em) { ctx.fillStyle = '#000'; ctx.fillRect(0,0,S,S); }
-    else { ctx.fillStyle = style==='office'?'#4f6578':(style==='res'?'#efe3d2':(style==='mid'?'#d4d0c8':'#f7f2ea')); ctx.fillRect(0,0,S,S); for (let i=0;i<3600;i++){ ctx.fillStyle=i%2===0?'rgba(0,0,0,0.025)':'rgba(255,255,255,0.035)'; ctx.fillRect((i*197)%S,(i*313)%S,3,2); } }
-    const rows = style==='office'?6:4, cols = style==='office'?8:(style==='res'?4:5), rh = S/rows, cw = S/cols;
-    for (let r=0;r<rows;r++){
-      const y0=r*rh;
-      if(!em){ if(style==='solar'){ctx.fillStyle='#b97e4c';ctx.fillRect(0,y0,S,10);if(r%2===0){ctx.fillStyle='#33834a';ctx.fillRect(0,y0+10,S,14);}} else if(style==='office'){ctx.fillStyle='#293848';ctx.fillRect(0,y0,S,8);} else {ctx.fillStyle='rgba(40,32,26,0.16)';ctx.fillRect(0,y0,S,6);} }
-      for (let cl=0;cl<cols;cl++){
-        const x0=cl*cw, roll=rnd(), lit=roll<(style==='office'?0.30:(style==='solar'?0.36:0.24));
-        const px=style==='office'?4:18, py=style==='office'?12:(style==='solar'?28:22);
-        const wx=x0+px, wy=y0+py, ww=cw-px*2, wh=rh-py-(style==='office'?8:20);
-        if(em){ if(lit){ ctx.fillStyle=style==='office'?(roll<0.14?'#bfefff':'#ffd889'):(style==='solar'?(roll<0.2?'#8ff7ff':'#ffe29c'):'#ffcc70'); ctx.fillRect(wx+2,wy+2,ww-4,wh-4); ctx.fillStyle='rgba(0,0,0,0.28)'; ctx.fillRect(wx+2,wy+2,ww-4,wh*0.28); ctx.fillStyle='#000'; ctx.fillRect(wx+ww*0.48,wy,3,wh); } }
-        else {
-          ctx.fillStyle=style==='solar'?'#a57246':(style==='office'?'#1e2c3a':'#32373e'); ctx.fillRect(wx-3,wy-3,ww+6,wh+6);
-          const wg=ctx.createLinearGradient(wx,wy,wx,wy+wh);
-          if(style==='office'){wg.addColorStop(0,'#78abc9');wg.addColorStop(0.5,'#3b5e78');wg.addColorStop(1,'#23384a');} else if(style==='solar'){wg.addColorStop(0,'#85d0e6');wg.addColorStop(1,'#315e78');} else {wg.addColorStop(0,'#627f96');wg.addColorStop(1,'#283645');}
-          ctx.fillStyle=wg; ctx.fillRect(wx,wy,ww,wh); ctx.fillStyle='rgba(255,255,255,0.22)'; ctx.fillRect(wx+4,wy+4,ww*0.26,wh-8);
-          if(style==='res'){ctx.fillStyle='#3f3a36';ctx.fillRect(wx-6,wy+wh-12,ww+12,3);ctx.fillStyle='#dfd4c4';ctx.fillRect(wx-7,wy+wh+2,ww+14,7);}
-        }
-      }
-    }
-    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; return t;
-  };
-  return { map: draw(false), em: draw(true) };
-}
-
-// Dynamic Real-World POI Shop Signboard Atlas (2 cols x 8 rows = 16 real local businesses!)
 function makePoiAtlas(places) {
-  const c = document.createElement('canvas'); c.width = 512; c.height = 512; const ctx = c.getContext('2d');
-  ctx.fillStyle = '#181e28'; ctx.fillRect(0,0,512,512);
+  const c = document.createElement('canvas'); c.width = c.height = 512; const ctx = c.getContext('2d');
+  ctx.fillStyle = '#181e28'; ctx.fillRect(0, 0, 512, 512);
   const cols = ['#c4483a','#2c6f7e','#d49236','#3b568a','#3d7a4f','#6e4785'];
-  const list = places.slice(0, 16);
-  list.forEach((p, idx) => {
+  places.slice(0, 16).forEach((p, idx) => {
     const cx = (idx % 2) * 256, cy = Math.floor(idx / 2) * 64;
     ctx.fillStyle = cols[idx % cols.length]; ctx.fillRect(cx + 4, cy + 4, 248, 56);
     ctx.strokeStyle = '#ffe9c4'; ctx.lineWidth = 3; ctx.strokeRect(cx + 6, cy + 6, 244, 52);
@@ -166,15 +123,13 @@ export class CityEngine3D {
 
     this.roadTex = makeRoadTexture(); this.groundTex = makeGroundTexture();
     this.lampHaloTex = makeLampHalo(); this.solarPadTex = makeSolarPadTex();
-    this.texOffice = makeArchTextures('office'); this.texRes = makeArchTextures('res');
-    this.texMid = makeArchTextures('mid'); this.texSolar = makeArchTextures('solar');
+    this.awningTex = makeStripedAwningTex(); this.roofTex = makeRoofTex();
 
     const po = (f, u) => ({ polygonOffset: true, polygonOffsetFactor: f, polygonOffsetUnits: u });
     this.tMat = new THREE.MeshLambertMaterial({ map: this.groundTex, vertexColors: true });
     this.overlayMat = new THREE.MeshLambertMaterial({ vertexColors: true, ...po(-1, -2) });
     this.aoSkirtMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.20, depthWrite: false, ...po(-2, -3) });
     this.waterMat = new THREE.MeshLambertMaterial({ color: 0x4298c4, transparent: true, opacity: 0.90, ...po(-1, -2) });
-    // FIX #1: Solar cyan LED rail sits BEHIND asphalt (-4,-8) & crosswalks (-5,-10) so only glowing curb edges show!
     this.solarStripMat = new THREE.MeshBasicMaterial({ color: 0x67e8f9, ...po(-1, -1) });
     this.curbMat = new THREE.MeshLambertMaterial({ vertexColors: true, ...po(-2, -4) });
     this.roadMat = new THREE.MeshLambertMaterial({ map: this.roadTex, ...po(-4, -8) });
@@ -183,18 +138,18 @@ export class CityEngine3D {
     this.stepMat = new THREE.MeshLambertMaterial({ vertexColors: true, ...po(-3, -6) });
     this.pierMat = new THREE.MeshLambertMaterial({ color: 0xa69f92 });
     this.fenceMat = new THREE.MeshLambertMaterial({ color: 0xdcd0c0 });
-    this.officeMat = new THREE.MeshLambertMaterial({ map: this.texOffice.map, vertexColors: true });
-    this.resMat = new THREE.MeshLambertMaterial({ map: this.texRes.map, vertexColors: true });
-    this.midMat = new THREE.MeshLambertMaterial({ map: this.texMid.map, vertexColors: true });
-    this.roofMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    this.awningMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+
+    // SINGLE DRAW CALL FP16 Interior Mapping Wall Shader!
+    this.wallShaderMat = createInteriorWallMaterial();
+    this.roofMat = new THREE.MeshLambertMaterial({ map: this.roofTex, vertexColors: true });
+    this.detailMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    this.awningMat = new THREE.MeshLambertMaterial({ map: this.awningTex, vertexColors: true });
     this.poiMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
     this.poleMat = new THREE.MeshLambertMaterial({ color: 0x485260 });
     this.lampGlowMat = new THREE.MeshBasicMaterial({ color: 0xebe4da });
     this.poolMat = new THREE.MeshBasicMaterial({ map: this.lampHaloTex, transparent: true, opacity: 0.52, blending: THREE.AdditiveBlending, depthWrite: false });
     this.trMat = new THREE.MeshLambertMaterial({ color: 0x6c4f36 });
     this.lfMat = new THREE.MeshLambertMaterial({ color: 0x3d823b });
-    // Soft untextured haze silhouette material for distant skyline (zero floating look!)
     this.skylineMat = new THREE.MeshLambertMaterial({ color: 0x9aa4ae });
     this.padMat = new THREE.MeshBasicMaterial({ map: this.solarPadTex, ...po(-2, -4) });
 
@@ -210,7 +165,7 @@ export class CityEngine3D {
       mote: new THREE.PointsMaterial({ color: 0xffe4aa, size: 1.4, transparent: true, opacity: 0.55, depthWrite: false })
     };
 
-    this.mats = [this.tMat, this.overlayMat, this.waterMat, this.curbMat, this.roadMat, this.junctionMat, this.crossMat, this.stepMat, this.pierMat, this.fenceMat, this.officeMat, this.resMat, this.midMat, this.roofMat, this.awningMat, this.poleMat, this.trMat, this.lfMat, this.skylineMat, this.lifeMats.car, this.lifeMats.pole, this.lifeMats.bench];
+    this.mats = [this.tMat, this.overlayMat, this.waterMat, this.curbMat, this.roadMat, this.junctionMat, this.crossMat, this.stepMat, this.pierMat, this.fenceMat, this.wallShaderMat, this.roofMat, this.detailMat, this.awningMat, this.poleMat, this.trMat, this.lfMat, this.skylineMat, this.lifeMats.car, this.lifeMats.pole, this.lifeMats.bench];
 
     this.lampPools = null; this.solarStripMesh = null; this.padMesh = null; this.life = null;
     this.wireOn = false; this.moodIdx = 0; this.moods = ['Golden', 'Noon', 'Night'];
@@ -219,7 +174,7 @@ export class CityEngine3D {
     this.walkMode = false; this.walkStart = { x: 0, y: 2, z: 40, ang: 0 }; this.walkMove = 0;
     this.buildingMeta = []; this.pickMeshes = []; this.summaryText = 'No snapshot loaded';
 
-    const pb = document.querySelector('.topbar .badge'); if (pb) pb.textContent = 'PHASE 5.5';
+    const pb = document.querySelector('.topbar .badge'); if (pb) pb.textContent = 'PHASE 6A';
     this.injectUI(); this.bindInspector(); this.applyMood(0);
     this.clock = new THREE.Clock(); this.frames = 0; this.timer = 0; this.smoothMs = 16.6;
     this.resize(); window.addEventListener('resize', () => this.resize());
@@ -283,15 +238,11 @@ export class CityEngine3D {
   resize() { const r = this.canvas.getBoundingClientRect(); if (!r.width || !r.height) return; this.camera.aspect = r.width / r.height; this.camera.updateProjectionMatrix(); this.renderer.setSize(r.width, r.height, false); }
 
   applyBiomeLook() {
-    const isNight = this.moodIdx === 2, b = this.biomeIdx;
-    const setF = (mat, tex) => {
-      if (b === 2) { mat.map = null; mat.emissiveMap = null; mat.emissiveIntensity = 0; mat.color.setHex(0xf2efe9); }
-      else if (b === 1) { mat.map = this.texSolar.map; mat.color.setHex(isNight ? 0x62728a : 0xffffff); mat.emissiveMap = isNight ? this.texSolar.em : null; mat.emissive.setHex(isNight ? 0xdbfaff : 0); mat.emissiveIntensity = isNight ? 1.85 : 0; }
-      else { mat.map = tex.map; mat.color.setHex(isNight ? 0x4b5870 : 0xffffff); mat.emissiveMap = isNight ? tex.em : null; mat.emissive.setHex(isNight ? 0xffd584 : 0); mat.emissiveIntensity = isNight ? 1.75 : 0; }
-      mat.needsUpdate = true;
-    };
-    setF(this.officeMat, this.texOffice); setF(this.resMat, this.texRes); setF(this.midMat, this.texMid);
-    this.roofMat.color.setHex(b === 1 ? 0xcde6d0 : (b === 2 ? 0xe5e0d8 : 0xffffff)); this.roofMat.needsUpdate = true;
+    const b = this.biomeIdx, u = this.wallShaderMat.uniforms;
+    u.uSolar.value = b === 1 ? 1.0 : 0.0;
+    u.uClay.value = b === 2 ? 1.0 : 0.0;
+    this.roofMat.color.setHex(b === 1 ? 0xcde6d0 : (b === 2 ? 0xe8e4dc : 0xffffff));
+    this.roofMat.needsUpdate = true;
     if (this.solarStripMesh) this.solarStripMesh.visible = (b === 1);
     if (this.padMesh) this.padMesh.visible = (b === 1);
   }
@@ -299,16 +250,26 @@ export class CityEngine3D {
   applyMood(idx) {
     this.moodIdx = idx % 3;
     const cfg = [
-      { bg: 0xa6947e, hor: 0x9b8b77, fog: 0.0012, sc: 0xffe0b0, si: 1.75, hc: 0xfff3de, hgc: 0x86847e, hi: 1.15 },
-      { bg: 0xc2d8ea, hor: 0x9fa9b0, fog: 0.0011, sc: 0xffffff, si: 1.65, hc: 0xffffff, hgc: 0x8c969e, hi: 1.20 },
-      { bg: 0x10192e, hor: 0x121b30, fog: 0.0016, sc: 0x94c0f4, si: 0.95, hc: 0x45608e, hgc: 0x263248, hi: 0.90 }
+      { bg: 0xa6947e, hor: 0x9b8b77, fog: 0.0012, sc: 0xffe0b0, si: 1.75, hc: 0xfff3de, hgc: 0x86847e, hi: 1.15, night: 0 },
+      { bg: 0xc2d8ea, hor: 0x9fa9b0, fog: 0.0011, sc: 0xffffff, si: 1.65, hc: 0xffffff, hgc: 0x8c969e, hi: 1.20, night: 0 },
+      { bg: 0x10192e, hor: 0x121b30, fog: 0.0016, sc: 0x94c0f4, si: 0.95, hc: 0x45608e, hgc: 0x263248, hi: 0.90, night: 1 }
     ][this.moodIdx];
     this.skyMesh.material.map?.dispose(); this.skyMesh.material.map = makeSkyDome(this.moodIdx);
     this.horizonDisc.material.color.setHex(cfg.hor);
     this.skylineMat.color.setHex(this.moodIdx === 2 ? 0x1b2842 : (this.moodIdx === 1 ? 0xa3b3c2 : 0x9e8f7b));
     this.scene.fog = new THREE.FogExp2(cfg.bg, cfg.fog);
     this.sun.color.setHex(cfg.sc); this.sun.intensity = cfg.si; this.hemi.color.setHex(cfg.hc); this.hemi.groundColor.setHex(cfg.hgc); this.hemi.intensity = cfg.hi;
-    this.applyBiomeLook(); this.lampGlowMat.color.setHex(this.moodIdx === 2 ? 0xffe89e : 0xebe4da);
+
+    const u = this.wallShaderMat.uniforms;
+    u.uSunCol.value.setHex(cfg.sc).multiplyScalar(cfg.si * 0.55);
+    u.uHemiSky.value.setHex(cfg.hc).multiplyScalar(cfg.hi * 0.85);
+    u.uHemiGnd.value.setHex(cfg.hgc).multiplyScalar(cfg.hi * 0.72);
+    u.uFogCol.value.setHex(cfg.bg);
+    u.uFogDensity.value = cfg.fog;
+    u.uNight.value = cfg.night;
+
+    this.applyBiomeLook();
+    this.lampGlowMat.color.setHex(this.moodIdx === 2 ? 0xffe89e : 0xebe4da);
     if (this.lampPools) this.lampPools.visible = this.moodIdx === 2;
     return this.moods[this.moodIdx];
   }
@@ -365,7 +326,7 @@ export class CityEngine3D {
     }
     if (wGeos.length) this.root.add(new THREE.Mesh(mergeGeos(wGeos), this.waterMat));
 
-    // 3. Miter Roads, Sidewalks, Junctions, Crosswalks & Nudged Props
+    // 3. Miter Roads, Sidewalks, Junctions, Crosswalks & Street Anchors
     const roadGeos = [], curbGeos = [], juncGeos = [], crossGeos = [], solarGeos = [], stepGeos = [], pierGeos = [];
     const lampSpots = [], poleSpots = [], propSpots = [], signalNodes = [], trafficPaths = [], roadSegs = [];
     const autoTrees = [...(trees || []).filter(([x, z]) => Math.abs(x) < half && Math.abs(z) < half)];
@@ -388,7 +349,6 @@ export class CityEngine3D {
           const cg = buildMiterRibbon(run, r.width + 2.8, sample, rOff - 0.14, r.bridge, 0xc2b8a8, false);
           const rg = buildMiterRibbon(run, r.width, sample, rOff, r.bridge, 0xffffff, true);
           if (cg) curbGeos.push(cg); if (rg) roadGeos.push(rg);
-          // Solar glowing curb rail sits flush BELOW road surface => crisp dark asphalt + glowing cyan edges!
           if (r.width >= 5.2 && !r.bridge) { const sg = buildMiterRibbon(run, r.width + 3.4, sample, rOff - 0.12, false, 0x67e8f9, false); if (sg) solarGeos.push(sg); }
           for (const endIdx of [0, run.length - 1]) {
             const p = run[endIdx], k = `${Math.round(p[0] / 3)},${Math.round(p[1] / 3)}`;
@@ -409,7 +369,6 @@ export class CityEngine3D {
               if (Math.abs(sx) < half - 4 && Math.abs(sz) < half - 4) {
                 if (acc >= 26 && lampSpots.length < 75) { acc = 0; lampSpots.push([sx, sz, ang]); }
                 if (tAcc >= 26 && autoTrees.length < 230) { tAcc = 0; autoTrees.push([sx + nx * 1.5, sz + nz * 1.5]); }
-                // FIX #3: Nudged cleanly onto outer sidewalk away from moving traffic!
                 if (pAcc >= 22 && propSpots.length < 80) { pAcc = 0; propSpots.push([a[0] + dx * 0.5 - nx * (r.width * 0.5 + 2.15), a[1] + dz * 0.5 - nz * (r.width * 0.5 + 2.15), ang]); }
                 if (uAcc >= 32 && poleSpots.length < 60 && r.width <= 8.8) { uAcc = 0; poleSpots.push([a[0] + dx * 0.5 - nx * (r.width * 0.5 + 1.75), a[1] + dz * 0.5 - nz * (r.width * 0.5 + 1.75), ang, r.id]); }
               }
@@ -434,7 +393,6 @@ export class CityEngine3D {
         for (const [ax, az, aw] of node.arms.slice(0, 4)) { const l = Math.hypot(ax, az) || 1; crossGeos.push(buildCrosswalk(node.x + (ax / l) * (node.w * 0.62), node.z + (az / l) * (node.w * 0.62), ax, az, Math.min(aw, 9), node.y + 0.04)); }
       }
     }
-
     if (solarGeos.length) { this.solarStripMesh = new THREE.Mesh(mergeGeos(solarGeos), this.solarStripMat); this.solarStripMesh.visible = this.biomeIdx === 1; this.root.add(this.solarStripMesh); }
     if (curbGeos.length) this.root.add(new THREE.Mesh(mergeGeos(curbGeos), this.curbMat));
     if (roadGeos.length) this.root.add(new THREE.Mesh(mergeGeos(roadGeos, true), this.roadMat));
@@ -452,144 +410,38 @@ export class CityEngine3D {
     }
     if (fenceGeos.length) this.root.add(new THREE.Mesh(mergeGeos(fenceGeos), this.fenceMat));
 
-    // 5. Real Buildings (OSM + Overture PMTiles + VIDA ML!) + Smart Infill
-    const allBuildings = [], occupied = [];
-    for (const b of buildings || []) {
-      let cx = 0, cz = 0; b.pts.forEach(([x, z]) => { cx += x; cz += z; }); cx /= b.pts.length; cz /= b.pts.length;
-      if (Math.abs(cx) > half + 10 || Math.abs(cz) > half + 10) continue;
-      const area = polyArea(b.pts), rad = Math.max(4, Math.sqrt(area / Math.PI) * 1.15);
-      occupied.push({ x: cx, z: cz, r: rad });
-      const tagSrc = b.source === 'ovt' ? 'OVT' : (b.source === 'vida' ? 'VIDA' : '#' + b.id);
-      allBuildings.push({ ...b, cx, cz, area, src: tagSrc });
-    }
-    let infCount = 0;
-    if (this.infillOn) {
-      const rndInf = mulberry32(hashStr(`${meta?.centerLat}_${meta?.centerLon}`)), step = sizeM <= 450 ? 28 : 34;
-      for (let gx = -half + 20; gx <= half - 20; gx += step) for (let gz = -half + 20; gz <= half - 20; gz += step) {
-        if (allBuildings.length >= 280) break;
-        const x = gx + (rndInf() - 0.5) * 10, z = gz + (rndInf() - 0.5) * 10;
-        if ((parks || []).some(p => pointInPoly(x, z, p.pts)) || (waters || []).some(w => w.closed && pointInPoly(x, z, w.pts)) || (lots || []).some(l => pointInPoly(x, z, l.pts))) continue;
-        if (occupied.some(o => Math.hypot(x - o.x, z - o.z) < o.r + 10.5)) continue;
-        let minD = Infinity, roadAng = 0;
-        for (const seg of roadSegs) { const d = distToSegment(x, z, seg.a, seg.b) - seg.w * 0.5; if (d < minD) { minD = d; roadAng = Math.atan2(seg.b[1] - seg.a[1], seg.b[0] - seg.a[0]); } }
-        if (minD < 10.5 || rndInf() > 0.72) continue;
-        const bw = 9 + rndInf() * 11, bd = 8 + rndInf() * 10, cs = Math.cos(roadAng), sn = Math.sin(roadAng);
-        const pts = [[-bw/2,-bd/2],[bw/2,-bd/2],[bw/2,bd/2],[-bw/2,bd/2]].map(([lx, lz]) => [x + lx*cs - lz*sn, z + lx*sn + lz*cs]);
-        const h = minD < 26 && rndInf() < 0.28 ? 16 + rndInf() * 20 : 6.2 + rndInf() * 7.5;
-        allBuildings.push({ id: `INF-${allBuildings.length}`, pts, height: h, type: h > 15 ? 'commercial' : 'residential', cx: x, cz: z, area: bw * bd, src: 'Infill' });
-        occupied.push({ x, z, r: Math.max(bw, bd) * 0.6 }); infCount++;
-        if (autoTrees.length < 240 && rndInf() < 0.45) autoTrees.push([x + bw * 0.72, z + bd * 0.6]);
-      }
-    }
+    // 5. Phase 6A CGA Architecture (Interior Mapping + Hip/Gable/Parapet Roofs + AC/Downspouts/Balconies + Flush Signs!)
+    const arch = buildArchitecture({
+      buildings, roads, parks, waters, lots, places, roadSegs, sample, half, sizeM,
+      centerLat: meta?.centerLat || 0, centerLon: meta?.centerLon || 0, infillOn: this.infillOn
+    });
+    this.buildingMeta = arch.meta;
+    autoTrees.push(...arch.extraTrees);
 
-    // 6. Multi-Archetype Facades, AO Skirts, Roofs, Vertipads & Real POI Business Signs!
-    const officeGeos = [], resGeos = [], midGeos = [], roofGeos = [], awningGeos = [], padGeos = [], aoSkirtGeos = [];
-    const roofPal = [0x8a7e72, 0x766f66, 0xb06848, 0x67727c], awnPal = [0xb94a3c, 0x2e6f78, 0xc98a3b, 0x3b4e6b];
-    for (const b of allBuildings) {
-      try {
-        const h = (b.height > 75 && b.area < 120) ? 24 : Math.min(130, b.height);
-        let minY = Infinity, maxY = -Infinity; const s = new THREE.Shape();
-        b.pts.forEach(([x, z], i) => { const y = sample(x, z); if (y < minY) minY = y; if (y > maxY) maxY = y; if (i === 0) s.moveTo(x, -z); else s.lineTo(x, -z); });
-        this.buildingMeta.push({ src: b.src, type: b.type, h, area: b.area, cx: b.cx, cz: b.cz });
-
-        const sk = new THREE.Shape(); b.pts.forEach(([x, z], i) => { const ox = b.cx + (x - b.cx) * 1.12, oz = b.cz + (z - b.cz) * 1.12; if (i === 0) sk.moveTo(ox, -oz); else sk.lineTo(ox, -oz); });
-        const skg = new THREE.ShapeGeometry(sk); skg.rotateX(-Math.PI / 2); skg.translate(0, minY + 0.06, 0); aoSkirtGeos.push(skg.toNonIndexed());
-
-        const baseY = minY - 4.0, totalH = (maxY - baseY) + h, topY = baseY + totalH;
-        const raw = new THREE.ExtrudeGeometry(s, { depth: totalH, bevelEnabled: false }); raw.rotateX(-Math.PI / 2); raw.translate(0, baseY, 0);
-        const g = raw.toNonIndexed(); g.computeVertexNormals();
-
-        const rnd = mulberry32(hashStr(String(b.id))), uvOff = rnd();
-        const isOffice = h >= 22 || /office|commercial|hotel/i.test(b.type);
-        const isRes = !isOffice && (b.area < 360 || /house|residential|apartment/i.test(b.type));
-        const target = isOffice ? officeGeos : (isRes ? resGeos : midGeos);
-        const wTint = new THREE.Color(isOffice ? 0xffffff : (isRes ? [0xf6ece0, 0xead8c0, 0xdfb89f][Math.floor(rnd()*3)] : 0xebe6de));
-        const rTint = new THREE.Color(roofPal[Math.floor(rnd() * roofPal.length)]);
-        const pos = g.attributes.position.array, nor = g.attributes.normal.array;
-        const wp = [], wn = [], wc = [], wu = [], rp = [], rn = [], rc = [];
-
-        for (let i = 0; i < pos.length; i += 9) {
-          const ny = (nor[i + 1] + nor[i + 4] + nor[i + 7]) / 3;
-          if (ny > 0.65) { for (let k = 0; k < 3; k++) { const o = i + k * 3; rp.push(pos[o], pos[o + 1], pos[o + 2]); rn.push(nor[o], nor[o + 1], nor[o + 2]); rc.push(rTint.r, rTint.g, rTint.b); } }
-          else if (ny > -0.65) {
-            const useX = Math.abs(nor[i + 2]) > Math.abs(nor[i]);
-            for (let k = 0; k < 3; k++) {
-              const o = i + k * 3, px = pos[o], py = pos[o + 1], pz = pos[o + 2];
-              const ao = 0.72 + 0.28 * Math.min(1, Math.max(0, (py - minY) / 14));
-              wp.push(px, py, pz); wn.push(nor[o], nor[o + 1], nor[o + 2]); wc.push(wTint.r * ao, wTint.g * ao, wTint.b * ao);
-              wu.push((useX ? px : pz) / (isOffice ? 18 : 13) + uvOff, (py - minY) / (isOffice ? 18 : 12.8));
-            }
-          }
-        }
-        if (wp.length) { const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.Float32BufferAttribute(wp, 3)); wg.setAttribute('normal', new THREE.Float32BufferAttribute(wn, 3)); wg.setAttribute('color', new THREE.Float32BufferAttribute(wc, 3)); wg.setAttribute('uv', new THREE.Float32BufferAttribute(wu, 2)); target.push(wg); }
-        if (rp.length) { const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3)); rg.setAttribute('normal', new THREE.Float32BufferAttribute(rn, 3)); rg.setAttribute('color', new THREE.Float32BufferAttribute(rc, 3)); roofGeos.push(rg); }
-
-        if (b.area < 340 && h < 14) {
-          const apexY = topY + Math.min(3.6, Math.sqrt(b.area) * 0.22), hc = new THREE.Color(0xb26245), hp = [], hn = [], hcl = [];
-          for (let i = 0; i < b.pts.length; i++) {
-            const p0 = b.pts[i], p1 = b.pts[(i + 1) % b.pts.length];
-            hp.push(b.cx + (p0[0] - b.cx) * 1.09, topY, b.cz + (p0[1] - b.cz) * 1.09, b.cx + (p1[0] - b.cx) * 1.09, topY, b.cz + (p1[1] - b.cz) * 1.09, b.cx, apexY, b.cz);
-            for (let k = 0; k < 3; k++) { hn.push(0, 0.85, 0); hcl.push(hc.r, hc.g, hc.b); }
-          }
-          const hg = new THREE.BufferGeometry(); hg.setAttribute('position', new THREE.Float32BufferAttribute(hp, 3)); hg.setAttribute('normal', new THREE.Float32BufferAttribute(hn, 3)); hg.setAttribute('color', new THREE.Float32BufferAttribute(hcl, 3)); hg.computeVertexNormals(); roofGeos.push(hg);
-        } else if (b.area > 160) {
-          const hg = new THREE.BoxGeometry(3.2, 1.8, 2.4); hg.translate(b.cx + 2, topY + 0.9, b.cz - 1);
-          const tn = new THREE.CylinderGeometry(1.1, 1.1, 2.2, 8); tn.translate(b.cx - 2.2, topY + 1.1, b.cz + 1.5);
-          roofGeos.push(hg.toNonIndexed(), tn.toNonIndexed());
-          if (h >= 24) { const pd = new THREE.PlaneGeometry(12, 12); pd.rotateX(-Math.PI / 2); pd.translate(b.cx, topY + 0.25, b.cz); padGeos.push(pd.toNonIndexed()); }
-        }
-        if (b.pts.length >= 2 && rnd() > 0.35 && h >= 5.5) {
-          const p0 = b.pts[0], p1 = b.pts[1], dx = p1[0] - p0[0], dz = p1[1] - p0[1], len = Math.hypot(dx, dz);
-          if (len >= 5 && len <= 45) {
-            const nx = dz / len, nz = -dx / len, ac = new THREE.Color(awnPal[Math.floor(rnd() * awnPal.length)]);
-            const aw = new THREE.BoxGeometry(Math.min(len * 0.72, 12), 0.14, 1.45); aw.rotateX(0.32); aw.rotateY(-Math.atan2(dz, dx));
-            aw.translate((p0[0] + p1[0]) * 0.5 + nx * 0.65, maxY + 3.4, (p0[1] + p1[1]) * 0.5 + nz * 0.65);
-            const ag = aw.toNonIndexed(), col = new Float32Array(ag.attributes.position.count * 3);
-            for (let k = 0; k < col.length; k += 3) { col[k] = ac.r; col[k + 1] = ac.g; col[k + 2] = ac.b; }
-            ag.setAttribute('color', new THREE.BufferAttribute(col, 3)); awningGeos.push(ag);
-          }
-        }
-      } catch {}
-    }
-
-    if (aoSkirtGeos.length) this.root.add(new THREE.Mesh(mergeGeos(aoSkirtGeos), this.aoSkirtMat));
-    if (officeGeos.length) { const m = new THREE.Mesh(mergeGeos(officeGeos, true), this.officeMat); this.root.add(m); this.pickMeshes.push(m); }
-    if (resGeos.length) { const m = new THREE.Mesh(mergeGeos(resGeos, true), this.resMat); this.root.add(m); this.pickMeshes.push(m); }
-    if (midGeos.length) { const m = new THREE.Mesh(mergeGeos(midGeos, true), this.midMat); this.root.add(m); this.pickMeshes.push(m); }
-    if (roofGeos.length) { const rm = new THREE.Mesh(mergeGeos(roofGeos), this.roofMat); this.root.add(rm); this.pickMeshes.push(rm); }
-    if (awningGeos.length) this.root.add(new THREE.Mesh(mergeGeos(awningGeos), this.awningMat));
-    if (padGeos.length) { this.padMesh = new THREE.Mesh(mergeGeos(padGeos, true), this.padMat); this.padMesh.visible = this.biomeIdx === 1; this.root.add(this.padMesh); }
-
-    // Real-World Overture Places Business Signboards (1 single draw call!)
-    if (places && places.length) {
+    if (arch.aoSkirts.length) this.root.add(new THREE.Mesh(mergeGeos(arch.aoSkirts), this.aoSkirtMat));
+    if (arch.wallGeo.attributes.position.count) { const wm = new THREE.Mesh(arch.wallGeo, this.wallShaderMat); this.root.add(wm); this.pickMeshes.push(wm); }
+    if (arch.roofGeo.attributes.position.count) { const rm = new THREE.Mesh(arch.roofGeo, this.roofMat); this.root.add(rm); this.pickMeshes.push(rm); }
+    if (arch.detailGeo.attributes.position.count) this.root.add(new THREE.Mesh(arch.detailGeo, this.detailMat));
+    if (arch.awningGeo.attributes.position.count) this.root.add(new THREE.Mesh(arch.awningGeo, this.awningMat));
+    if (arch.padGeos.length) { this.padMesh = new THREE.Mesh(mergeGeos(arch.padGeos, true), this.padMat); this.padMesh.visible = this.biomeIdx === 1; this.root.add(this.padMesh); }
+    if (arch.signGeos.length && places?.length) {
       this.poiMat.map?.dispose(); this.poiMat.map = makePoiAtlas(places); this.poiMat.needsUpdate = true;
-      const signGeos = [];
-      places.slice(0, 16).forEach((pl, idx) => {
-        const g = new THREE.PlaneGeometry(5.6, 1.4).toNonIndexed();
-        const col = idx % 2, row = Math.floor(idx / 2);
-        const u0 = col * 0.5, u1 = u0 + 0.5, v1 = 1 - row * 0.125, v0 = v1 - 0.125;
-        const uv = g.attributes.uv;
-        uv.setXY(0,u0,v1); uv.setXY(1,u0,v0); uv.setXY(2,u1,v1); uv.setXY(3,u0,v0); uv.setXY(4,u1,v0); uv.setXY(5,u1,v1);
-        g.translate(pl.x, sample(pl.x, pl.z) + 5.6, pl.z);
-        signGeos.push(g);
-      });
-      this.root.add(new THREE.Mesh(mergeGeos(signGeos, true), this.poiMat));
+      this.root.add(new THREE.Mesh(mergeGeos(arch.signGeos, true), this.poiMat));
     }
 
-    // 7. Distant Haze Skyline Ring (FIX #2: deeply grounded at minT - 12 => zero floating!)
+    // 6. Distant Skyline Silhouette Ring
     const skyBoxG = new THREE.BoxGeometry(1, 1, 1); skyBoxG.translate(0, 0.5, 0);
     const skyInst = new THREE.InstancedMesh(skyBoxG, this.skylineMat, 30);
     const dummy = new THREE.Object3D(), srnd = mulberry32(77);
     for (let i = 0; i < 30; i++) {
       const a = (i / 30) * Math.PI * 2 + (srnd() - 0.5) * 0.14, dist = half + 115 + srnd() * 140;
       dummy.position.set(Math.cos(a) * dist, minT - 12, Math.sin(a) * dist);
-      dummy.rotation.set(0, srnd() * Math.PI, 0);
-      dummy.scale.set(28 + srnd() * 38, 30 + srnd() * 68, 28 + srnd() * 32);
+      dummy.rotation.set(0, srnd() * Math.PI, 0); dummy.scale.set(28 + srnd() * 38, 30 + srnd() * 68, 28 + srnd() * 32);
       dummy.updateMatrix(); skyInst.setMatrixAt(i, dummy.matrix);
     }
     this.root.add(skyInst);
 
-    // 8. Streetlights & Night Pools
+    // 7. Streetlights & Night Pools
     if (lampSpots.length) {
       const poleG = new THREE.CylinderGeometry(0.09, 0.14, 7.2, 6); poleG.translate(0, 3.6, 0);
       const headG = new THREE.BoxGeometry(0.4, 0.2, 0.85); headG.translate(0, 7.2, 0.35);
@@ -605,7 +457,7 @@ export class CityEngine3D {
       this.root.add(poles, heads, this.lampPools);
     }
 
-    // 9. Palms & Broadleaf Trees
+    // 8. Palms & Broadleaf Trees
     if (autoTrees.length) {
       const trunkG = new THREE.CylinderGeometry(0.16, 0.30, isTropical ? 7.0 : 3.4, 6); trunkG.translate(0, isTropical ? 3.5 : 1.7, 0);
       const trunks = new THREE.InstancedMesh(trunkG, this.trMat, autoTrees.length);
@@ -617,13 +469,12 @@ export class CityEngine3D {
       this.root.add(trunks, leaves);
     }
 
-    // 10. Alive Street Life
+    // 9. Street Life (Traffic, Poles/Wires, Signals, Benches, Umbrellas, Motes)
     this.life = buildStreetLife({ paths: trafficPaths, signalNodes, poleSpots, propSpots, sample, half, isTropical, mats: this.lifeMats });
     this.root.add(this.life.group);
 
     this.applyBiomeLook();
-    const ovTag = meta?.pmStatus ? ` · OVT:${meta.ovtAdded||0} VIDA:${meta.vidaAdded||0} POI:${meta.poiCount||0}` : '';
-    this.summaryText = `${allBuildings.length} bldgs${ovTag} · ${this.life.count} cars`;
+    this.summaryText = `${arch.count} bldgs (3D rooms) · OVT:${meta?.ovtAdded||0} POI:${arch.signGeos.length}`;
     this.resetCamera();
   }
 
