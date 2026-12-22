@@ -28,7 +28,6 @@ function mergeGeos(list, withUV = false) {
   return out;
 }
 
-// Extra safety despike in builder too (works even on old saved .city.json snapshots!)
 function makeSampler(terrain) {
   const { gridRes, sizeM, heights } = terrain;
   const half = sizeM * 0.5;
@@ -159,8 +158,8 @@ function makeLampHalo() {
 
 function makeSkyDome(moodIdx) {
   const c = document.createElement('canvas'); c.width = 16; c.height = 128; const ctx = c.getContext('2d'), g = ctx.createLinearGradient(0, 0, 0, 128);
-  if (moodIdx === 0) { g.addColorStop(0, '#3a5d7c'); g.addColorStop(0.38, '#ab9e8a'); g.addColorStop(0.52, '#f4c58e'); g.addColorStop(0.75, '#9b8771'); g.addColorStop(1, '#7a6c5a'); }
-  else if (moodIdx === 1) { g.addColorStop(0, '#4684c4'); g.addColorStop(0.45, '#b6d5ed'); g.addColorStop(0.58, '#dbe6ed'); g.addColorStop(1, '#a5b0b6'); }
+  if (moodIdx === 0) { g.addColorStop(0, '#3a5d7c'); g.addColorStop(0.38, '#ab9e8a'); g.addColorStop(0.52, '#f4c58e'); g.addColorStop(0.75, '#a28f79'); g.addColorStop(1, '#847461'); }
+  else if (moodIdx === 1) { g.addColorStop(0, '#4684c4'); g.addColorStop(0.45, '#b6d5ed'); g.addColorStop(0.58, '#dbe6ed'); g.addColorStop(1, '#aeb8be'); }
   else { g.addColorStop(0, '#0a132a'); g.addColorStop(0.45, '#1d2d4e'); g.addColorStop(0.56, '#363056'); g.addColorStop(1, '#101828'); }
   ctx.fillStyle = g; ctx.fillRect(0, 0, 16, 128);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
@@ -264,16 +263,42 @@ export class CityEngine3D {
     this.horizonDisc = new THREE.Mesh(new THREE.CircleGeometry(2200, 32), new THREE.MeshBasicMaterial({ color: 0xa0917e }));
     this.horizonDisc.rotation.x = -Math.PI / 2; this.horizonDisc.position.y = -2.2; this.scene.add(this.horizonDisc);
 
-    // Brighter balanced fill so steep Porto hillsides NEVER turn pitch black!
     this.hemi = new THREE.HemisphereLight(0xfff4e2, 0x868c94, 1.15);
     this.sun = new THREE.DirectionalLight(0xffe1b5, 1.65);
     this.sun.position.set(-160, 240, 130);
     this.scene.add(this.hemi, this.sun);
 
-    this.roadTex = makeRoadTexture(); this.groundTex = makeGroundTexture(); this.lampHaloTex = makeLampHalo();
+    // Persistent textures & materials created ONCE (fixes PowerVR black-texture bug on city #2!)
+    this.roadTex = makeRoadTexture();
+    this.groundTex = makeGroundTexture();
+    this.lampHaloTex = makeLampHalo();
     this.facades = makeFacadeTextures();
-    this.wallMat = null; this.roofMat = null; this.lampGlowMat = null; this.lampPools = null;
-    this.mats = []; this.wireOn = false; this.moodIdx = 0; this.moods = ['Golden', 'Noon', 'Night'];
+
+    this.tMat = new THREE.MeshLambertMaterial({ map: this.groundTex, vertexColors: true });
+    this.overlayMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    this.waterMat = new THREE.MeshLambertMaterial({ color: 0x4598c4, transparent: true, opacity: 0.90 });
+    this.curbMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    this.roadMat = new THREE.MeshLambertMaterial({ map: this.roadTex });
+    this.stepMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    this.pierMat = new THREE.MeshLambertMaterial({ color: 0xa69f92 });
+    this.fenceMat = new THREE.MeshLambertMaterial({ color: 0xdcd0c0 });
+    this.wallMat = new THREE.MeshLambertMaterial({ map: this.facades.day, vertexColors: true });
+    this.roofMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    this.awningMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+    this.poleMat = new THREE.MeshLambertMaterial({ color: 0x4e5968 });
+    this.lampGlowMat = new THREE.MeshBasicMaterial({ color: 0xebe4da });
+    this.poolMat = new THREE.MeshBasicMaterial({ map: this.lampHaloTex, transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, depthWrite: false });
+    this.trMat = new THREE.MeshLambertMaterial({ color: 0x6c4f36 });
+    this.lfMat = new THREE.MeshLambertMaterial({ color: 0x3d823b });
+
+    this.mats = [
+      this.tMat, this.overlayMat, this.waterMat, this.curbMat, this.roadMat,
+      this.stepMat, this.pierMat, this.fenceMat, this.wallMat, this.roofMat,
+      this.awningMat, this.poleMat, this.trMat, this.lfMat
+    ];
+
+    this.lampPools = null;
+    this.wireOn = false; this.moodIdx = 0; this.moods = ['Golden', 'Noon', 'Night'];
     this.biomeIdx = 0; this.biomes = ['Real', 'Solar', 'Clay'];
     this.walkMode = false; this.walkStart = { x: 0, y: 2, z: 40, ang: 0 }; this.walkMove = 0;
     this.buildingMeta = []; this.pickMeshes = []; this.summaryText = 'No snapshot loaded';
@@ -352,20 +377,19 @@ export class CityEngine3D {
   }
 
   applyBiomeLook() {
-    if (!this.wallMat) return;
     const isNight = this.moodIdx === 2, b = this.biomeIdx;
     if (b === 2) {
       this.wallMat.map = null; this.wallMat.emissiveMap = null; this.wallMat.emissiveIntensity = 0;
-      this.wallMat.color.setHex(0xf2efe9); if (this.roofMat) this.roofMat.color.setHex(0xe5e0d8);
+      this.wallMat.color.setHex(0xf2efe9); this.roofMat.color.setHex(0xe5e0d8);
     } else {
       this.wallMat.map = isNight ? this.facades.night : (b === 1 ? this.facades.solar : this.facades.day);
       this.wallMat.color.setHex(0xffffff);
       this.wallMat.emissiveMap = isNight ? this.facades.emissive : null;
       this.wallMat.emissive.setHex(isNight ? 0xffd584 : 0x000000);
       this.wallMat.emissiveIntensity = isNight ? 1.8 : 0;
-      if (this.roofMat) this.roofMat.color.setHex(b === 1 ? 0xd9e8d8 : 0xffffff);
+      this.roofMat.color.setHex(b === 1 ? 0xd9e8d8 : 0xffffff);
     }
-    this.wallMat.needsUpdate = true; if (this.roofMat) this.roofMat.needsUpdate = true;
+    this.wallMat.needsUpdate = true; this.roofMat.needsUpdate = true;
   }
 
   applyMood(idx) {
@@ -381,7 +405,7 @@ export class CityEngine3D {
     this.sun.color.setHex(cfg.sc); this.sun.intensity = cfg.si;
     this.hemi.color.setHex(cfg.hc); this.hemi.groundColor.setHex(cfg.hgc); this.hemi.intensity = cfg.hi;
     this.applyBiomeLook();
-    if (this.lampGlowMat) this.lampGlowMat.color.setHex(this.moodIdx === 2 ? 0xffe89e : 0xebe4da);
+    this.lampGlowMat.color.setHex(this.moodIdx === 2 ? 0xffe89e : 0xebe4da);
     if (this.lampPools) this.lampPools.visible = this.moodIdx === 2;
     return this.moods[this.moodIdx];
   }
@@ -390,28 +414,34 @@ export class CityEngine3D {
   resetCamera() { this.camera.position.set(145, 92, 182); this.controls.target.set(0, 8, 0); this.controls.update(); }
 
   buildCity(snap) {
-    while (this.root.children.length) { const o = this.root.children.pop(); o.geometry?.dispose?.(); }
-    this.mats = []; this.buildingMeta = []; this.pickMeshes = [];
+    // Cleanly dispose geometries & InstancedMesh buffers ONLY (keep persistent materials!)
+    while (this.root.children.length) {
+      const o = this.root.children.pop();
+      o.geometry?.dispose?.();
+      if (o.isInstancedMesh) o.dispose();
+    }
+    this.lampPools = null;
+    this.buildingMeta = []; this.pickMeshes = [];
 
     const { terrain, buildings, roads, waters, parks, lots, walls, trees, meta } = snap;
     const sample = makeSampler(terrain), { sizeM, gridRes } = terrain, half = sizeM * 0.5;
     const isTropical = Math.abs(meta?.centerLat || 0) < 23;
+    this.lfMat.color.setHex(isTropical ? 0x3d823b : 0x487940);
 
-    // 1. Despiked Textured Terrain
+    // 1. Despiked Textured Terrain (reuses persistent this.tMat!)
     const tGeo = new THREE.PlaneGeometry(sizeM, sizeM, gridRes - 1, gridRes - 1); tGeo.rotateX(-Math.PI / 2);
     const tPos = tGeo.attributes.position, tCol = new Float32Array(tPos.count * 3);
     let minTerrain = Infinity;
     for (let i = 0; i < tPos.count; i++) {
       const y = sample(tPos.getX(i), tPos.getZ(i)); tPos.setY(i, y); if (y < minTerrain) minTerrain = y;
-      const t = 0.78 + Math.max(-0.08, Math.min(0.10, y * 0.003));
+      const t = 0.80 + Math.max(-0.08, Math.min(0.10, y * 0.003));
       tCol[i * 3] = t * 0.96; tCol[i * 3 + 1] = t * 0.92; tCol[i * 3 + 2] = t * 0.85;
     }
     tGeo.setAttribute('color', new THREE.BufferAttribute(tCol, 3)); tGeo.computeVertexNormals();
     this.horizonDisc.position.y = minTerrain - 0.65;
-    const tMat = new THREE.MeshLambertMaterial({ map: this.groundTex, vertexColors: true }); this.mats.push(tMat);
-    this.root.add(new THREE.Mesh(tGeo, tMat));
+    this.root.add(new THREE.Mesh(tGeo, this.tMat));
 
-    // 2. Parks, Parking Lots & Coastal Blue Water
+    // 2. Parks, Parking Lots & Water
     const flatPoly = (items, yOff, hex) => {
       const list = [], c = new THREE.Color(hex);
       for (const it of items || []) {
@@ -426,18 +456,28 @@ export class CityEngine3D {
       }
       return list;
     };
-    const overlays = [...flatPoly(parks, 0.08, 0x54854a), ...flatPoly(lots, 0.12, 0x52565e)];
-    if (overlays.length) { const m = new THREE.MeshLambertMaterial({ vertexColors: true }); this.mats.push(m); this.root.add(new THREE.Mesh(mergeGeos(overlays), m)); }
+    const overlays = [...flatPoly(parks, 0.08, 0x54854a), ...flatPoly(lots, 0.12, 0x585d66)];
+    if (overlays.length) this.root.add(new THREE.Mesh(mergeGeos(overlays), this.overlayMat));
+
     const wGeos = [];
     for (const wt of waters || []) {
       if (!wt.closed) for (const run of clipPolyline(wt.pts, half)) wGeos.push(buildRibbon(run, 12, sample, -0.05, false, 0x3e92bf));
       else wGeos.push(...flatPoly([wt], 0.02, 0x3e92bf));
     }
-    if (wGeos.length) { const m = new THREE.MeshLambertMaterial({ color: 0x4598c4, transparent: true, opacity: 0.90 }); this.mats.push(m); this.root.add(new THREE.Mesh(mergeGeos(wGeos), m)); }
+    if (wGeos.length) this.root.add(new THREE.Mesh(mergeGeos(wGeos), this.waterMat));
 
     // 3. Clipped Roads, Sidewalks, Stairs & Piers
     const roadGeos = [], curbGeos = [], stepGeos = [], pierGeos = [];
     const lampSpots = [], autoTrees = [...(trees || []).filter(([x, z]) => Math.abs(x) < half && Math.abs(z) < half)];
+    // Sprinkle extra palm/broadleaf clusters inside mapped parks
+    for (const pk of parks || []) {
+      if (pk.pts.length < 3 || autoTrees.length >= 210) continue;
+      let cx = 0, cz = 0; pk.pts.forEach(([x, z]) => { cx += x; cz += z; });
+      cx /= pk.pts.length; cz /= pk.pts.length;
+      if (Math.abs(cx) < half - 6 && Math.abs(cz) < half - 6) {
+        autoTrees.push([cx, cz], [cx + 7, cz - 5], [cx - 6, cz + 6]);
+      }
+    }
     let bestWalkLen = 0;
 
     for (const r of roads || []) {
@@ -453,13 +493,13 @@ export class CityEngine3D {
               const a = run[i], b = run[i + 1], dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz); if (len < 1) continue;
               const nx = -dz / len, nz = dx / len, ang = Math.atan2(dx, dz);
               if (len > bestWalkLen && Math.abs(a[0]) < half * 0.5 && Math.abs(a[1]) < half * 0.5) {
-                bestWalkLen = len; this.walkStart = { x: a[0] + dx * 0.35 + nx * (r.width * 0.5 + 0.9), y: sample(a[0], a[1]), z: a[1] + dz * 0.35 + nz * (r.width * 0.5 + 0.9), ang };
+                bestWalkLen = len; this.walkStart = { x: a[0] + dx * 0.35 + nx * (r.width * 0.5 + 0.65), y: sample(a[0], a[1]), z: a[1] + dz * 0.35 + nz * (r.width * 0.5 + 0.65), ang };
               }
               acc += len; tAcc += len;
-              const sx = a[0] + dx * 0.5 + nx * (r.width * 0.5 + 1.1), sz = a[1] + dz * 0.5 + nz * (r.width * 0.5 + 1.1);
+              const sx = a[0] + dx * 0.5 + nx * (r.width * 0.5 + 1.15), sz = a[1] + dz * 0.5 + nz * (r.width * 0.5 + 1.15);
               if (Math.abs(sx) < half - 4 && Math.abs(sz) < half - 4) {
                 if (acc >= 26 && lampSpots.length < 75) { acc = 0; lampSpots.push([sx, sz, ang]); }
-                if (tAcc >= 28 && autoTrees.length < 180) { tAcc = 0; autoTrees.push([sx + nx * 1.4, sz + nz * 1.4]); }
+                if (tAcc >= 28 && autoTrees.length < 220) { tAcc = 0; autoTrees.push([sx + nx * 1.4, sz + nz * 1.4]); }
               }
             }
           }
@@ -474,10 +514,10 @@ export class CityEngine3D {
         } else curbGeos.push(buildRibbon(run, r.width, sample, 0.20, r.bridge, 0xcdbea8, false));
       }
     }
-    if (curbGeos.length) { const m = new THREE.MeshLambertMaterial({ vertexColors: true }); this.mats.push(m); this.root.add(new THREE.Mesh(mergeGeos(curbGeos), m)); }
-    if (roadGeos.length) { const m = new THREE.MeshLambertMaterial({ map: this.roadTex }); this.mats.push(m); this.root.add(new THREE.Mesh(mergeGeos(roadGeos, true), m)); }
-    if (stepGeos.length) { const m = new THREE.MeshLambertMaterial({ vertexColors: true }); this.mats.push(m); this.root.add(new THREE.Mesh(mergeGeos(stepGeos), m)); }
-    if (pierGeos.length) { const m = new THREE.MeshLambertMaterial({ color: 0xa69f92 }); this.mats.push(m); this.root.add(new THREE.Mesh(mergeGeos(pierGeos), m)); }
+    if (curbGeos.length) this.root.add(new THREE.Mesh(mergeGeos(curbGeos), this.curbMat));
+    if (roadGeos.length) this.root.add(new THREE.Mesh(mergeGeos(roadGeos, true), this.roadMat));
+    if (stepGeos.length) this.root.add(new THREE.Mesh(mergeGeos(stepGeos), this.stepMat));
+    if (pierGeos.length) this.root.add(new THREE.Mesh(mergeGeos(pierGeos), this.pierMat));
 
     // 4. Compound Perimeter Walls
     const fenceGeos = [];
@@ -491,9 +531,9 @@ export class CityEngine3D {
         }
       }
     }
-    if (fenceGeos.length) { const m = new THREE.MeshLambertMaterial({ color: 0xdcd0c0 }); this.mats.push(m); this.root.add(new THREE.Mesh(mergeGeos(fenceGeos), m)); }
+    if (fenceGeos.length) this.root.add(new THREE.Mesh(mergeGeos(fenceGeos), this.fenceMat));
 
-    // 5. Buildings w/ Facades, Pitched Roofs, Rooftop HVAC/Tanks & Store Awnings
+    // 5. Buildings w/ Facades, Pitched Roofs, HVAC/Tanks & Store Awnings
     const wallGeos = [], roofGeos = [], awningGeos = [];
     const wallPal = [0xf2ece4, 0xe6d8c4, 0xd8c2aa, 0xcbd8e2, 0xe4d0b8, 0xdcb89f];
     const roofPal = [0x8a7e72, 0x766f66, 0xb06848, 0x67727c];
@@ -527,7 +567,7 @@ export class CityEngine3D {
             const useX = Math.abs(nor[i + 2]) > Math.abs(nor[i]);
             for (let k = 0; k < 3; k++) {
               const o = i + k * 3, px = pos[o], py = pos[o + 1], pz = pos[o + 2];
-              const ao = 0.68 + 0.32 * Math.min(1, Math.max(0, (py - minY) / 14));
+              const ao = 0.70 + 0.30 * Math.min(1, Math.max(0, (py - minY) / 14));
               wp.push(px, py, pz); wn.push(nor[o], nor[o + 1], nor[o + 2]); wc.push(wTint.r * ao, wTint.g * ao, wTint.b * ao);
               wu.push((useX ? px : pz) / 12.0, (py - minY) / 12.8);
             }
@@ -563,22 +603,19 @@ export class CityEngine3D {
       } catch {}
     }
 
-    if (wallGeos.length) { this.wallMat = new THREE.MeshLambertMaterial({ map: this.facades.day, vertexColors: true }); this.mats.push(this.wallMat); const wm = new THREE.Mesh(mergeGeos(wallGeos, true), this.wallMat); this.root.add(wm); this.pickMeshes.push(wm); }
-    if (roofGeos.length) { this.roofMat = new THREE.MeshLambertMaterial({ vertexColors: true }); this.mats.push(this.roofMat); const rm = new THREE.Mesh(mergeGeos(roofGeos), this.roofMat); this.root.add(rm); this.pickMeshes.push(rm); }
-    if (awningGeos.length) { const m = new THREE.MeshLambertMaterial({ vertexColors: true }); this.mats.push(m); this.root.add(new THREE.Mesh(mergeGeos(awningGeos), m)); }
+    if (wallGeos.length) { const wm = new THREE.Mesh(mergeGeos(wallGeos, true), this.wallMat); this.root.add(wm); this.pickMeshes.push(wm); }
+    if (roofGeos.length) { const rm = new THREE.Mesh(mergeGeos(roofGeos), this.roofMat); this.root.add(rm); this.pickMeshes.push(rm); }
+    if (awningGeos.length) this.root.add(new THREE.Mesh(mergeGeos(awningGeos), this.awningMat));
 
-    // 6. Streetlights + Night Pools
+    // 6. Streetlights + Night Ground Light Pools
     if (lampSpots.length) {
       const poleG = new THREE.CylinderGeometry(0.09, 0.14, 7.2, 6); poleG.translate(0, 3.6, 0);
       const headG = new THREE.BoxGeometry(0.4, 0.2, 0.85); headG.translate(0, 7.2, 0.35);
-      const pMat = new THREE.MeshLambertMaterial({ color: 0x4e5968 });
-      this.lampGlowMat = new THREE.MeshBasicMaterial({ color: this.moodIdx === 2 ? 0xffe89e : 0xebe4da });
-      this.mats.push(pMat);
-      const poles = new THREE.InstancedMesh(poleG, pMat, lampSpots.length);
+      const poles = new THREE.InstancedMesh(poleG, this.poleMat, lampSpots.length);
       const heads = new THREE.InstancedMesh(headG, this.lampGlowMat, lampSpots.length);
       const poolG = new THREE.PlaneGeometry(14, 14); poolG.rotateX(-Math.PI / 2);
-      const poolM = new THREE.MeshBasicMaterial({ map: this.lampHaloTex, transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, depthWrite: false });
-      this.lampPools = new THREE.InstancedMesh(poolG, poolM, lampSpots.length); this.lampPools.visible = this.moodIdx === 2;
+      this.lampPools = new THREE.InstancedMesh(poolG, this.poolMat, lampSpots.length);
+      this.lampPools.visible = this.moodIdx === 2;
       const dummy = new THREE.Object3D();
       lampSpots.forEach(([x, z, ang], i) => {
         const y = sample(x, z);
@@ -593,11 +630,8 @@ export class CityEngine3D {
     if (autoTrees.length) {
       const trunkG = new THREE.CylinderGeometry(0.16, 0.30, isTropical ? 7.0 : 3.4, 6); trunkG.translate(0, isTropical ? 3.5 : 1.7, 0);
       const leafG = isTropical ? makePalmLeafGeo() : makeBroadLeafGeo();
-      const trMat = new THREE.MeshLambertMaterial({ color: 0x6c4f36 });
-      const lfMat = new THREE.MeshLambertMaterial({ color: isTropical ? 0x3d823b : 0x487940 });
-      this.mats.push(trMat, lfMat);
-      const trunks = new THREE.InstancedMesh(trunkG, trMat, autoTrees.length);
-      const leaves = new THREE.InstancedMesh(leafG, lfMat, autoTrees.length);
+      const trunks = new THREE.InstancedMesh(trunkG, this.trMat, autoTrees.length);
+      const leaves = new THREE.InstancedMesh(leafG, this.lfMat, autoTrees.length);
       const dummy = new THREE.Object3D();
       autoTrees.forEach(([x, z], i) => {
         const sc = 0.72 + (i % 5) * 0.13;
