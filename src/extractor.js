@@ -2,9 +2,16 @@ import { makeProjection, lonLatToTile, hashStr, mulberry32 } from './projection.
 
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter'
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
 ];
 
+function medianOf(arr) {
+  const s = arr.slice().sort((a, b) => a - b);
+  return s[s.length >> 1];
+}
+
+// Decode AWS Terrarium PNG tiles with Brave-Shields/radar spike rejection!
 async function fetchTerrariumGrid(bbox, proj, sizeM, gridRes = 28, onStatus) {
   const zoom = sizeM <= 450 ? 15 : 14;
   const nw = lonLatToTile(bbox.north, bbox.west, zoom);
@@ -31,27 +38,63 @@ async function fetchTerrariumGrid(bbox, proj, sizeM, gridRes = 28, onStatus) {
   for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) jobs.push(loadTile(tx, ty));
   await Promise.all(jobs);
 
+  const decodePx = (data, px, py) => {
+    const x = Math.min(255, Math.max(0, px)), y = Math.min(255, Math.max(0, py));
+    const i = (y * 256 + x) * 4;
+    return (data[i] * 256 + data[i + 1] + data[i + 2] / 256) - 32768;
+  };
+
+  // 3x3 median around every pixel kills Brave canvas R-byte ±256m farbling!
   const sampleRaw = (lat, lon) => {
     const t = lonLatToTile(lat, lon, zoom);
     const tx = Math.floor(t.x), ty = Math.floor(t.y);
     const data = tiles.get(`${tx},${ty}`);
     if (!data) return 0;
-    const px = Math.min(255, Math.max(0, Math.floor((t.x - tx) * 256)));
-    const py = Math.min(255, Math.max(0, Math.floor((t.y - ty) * 256)));
-    const i = (py * 256 + px) * 4;
-    return (data[i] * 256 + data[i + 1] + data[i + 2] / 256) - 32768;
+    const px = Math.floor((t.x - tx) * 256), py = Math.floor((t.y - ty) * 256);
+    const vals = [];
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) vals.push(decodePx(data, px + dx, py + dy));
+    }
+    return medianOf(vals);
   };
 
-  const baseElev = sampleRaw(proj.centerLat, proj.centerLon);
-  const heights = [];
+  const rawGrid = [];
   for (let gz = 0; gz < gridRes; gz++) {
     const lat = bbox.north + (bbox.south - bbox.north) * (gz / (gridRes - 1));
     for (let gx = 0; gx < gridRes; gx++) {
       const lon = bbox.west + (bbox.east - bbox.west) * (gx / (gridRes - 1));
-      const h = sampleRaw(lat, lon) - baseElev;
-      heights.push(Number.isFinite(h) ? Number(h.toFixed(2)) : 0);
+      const h = sampleRaw(lat, lon);
+      rawGrid.push(Number.isFinite(h) ? h : 0);
     }
   }
+
+  // Two-pass neighbor outlier despike (annihilates any remaining extreme spikes!)
+  for (let pass = 0; pass < 2; pass++) {
+    const copy = rawGrid.slice();
+    for (let gz = 0; gz < gridRes; gz++) {
+      for (let gx = 0; gx < gridRes; gx++) {
+        const idx = gz * gridRes + gx;
+        const nb = [];
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dz === 0) continue;
+            const nx = gx + dx, nz = gz + dz;
+            if (nx >= 0 && nx < gridRes && nz >= 0 && nz < gridRes) nb.push(copy[nz * gridRes + nx]);
+          }
+        }
+        const med = medianOf(nb);
+        if (Math.abs(copy[idx] - med) > 15) rawGrid[idx] = med;
+      }
+    }
+  }
+
+  // Compute safe base elevation from the median of the entire despiked grid
+  const baseElev = medianOf(rawGrid);
+  const heights = rawGrid.map(h => {
+    const rel = h - baseElev;
+    return Number(Math.max(-60, Math.min(120, rel)).toFixed(2));
+  });
+
   return { gridRes, sizeM, baseElev: Number(baseElev.toFixed(2)), heights };
 }
 
@@ -64,9 +107,7 @@ function parseMeters(val) {
 function cleanRing(pts, close = true) {
   const out = [];
   for (const p of pts) {
-    if (!out.length || Math.hypot(p[0] - out[out.length - 1][0], p[1] - out[out.length - 1][1]) >= 0.3) {
-      out.push(p);
-    }
+    if (!out.length || Math.hypot(p[0] - out[out.length - 1][0], p[1] - out[out.length - 1][1]) >= 0.3) out.push(p);
   }
   if (close && out.length > 2) {
     const f = out[0], l = out[out.length - 1];
@@ -86,14 +127,13 @@ function polygonArea(pts) {
 
 function inferHeight(tags, area, id) {
   const h = parseMeters(tags.height);
-  if (h && h >= 2.5 && h <= 220) {
-    // Prevent narrow stray OSM spire tags from shooting crazy needles unless labeled tower/church
+  if (h && h >= 2.5 && h <= 200) {
     const isTower = /tower|church|cathedral|mosque|minaret/i.test(tags.building || tags.man_made || '');
-    if (area < 45 && h > 28 && !isTower) return 14;
+    if (area < 55 && h > 26 && !isTower) return 14;
     return h;
   }
   const lvl = parseMeters(tags['building:levels']);
-  if (lvl && lvl >= 1 && lvl <= 70) return lvl * 3.25 + (tags.building === 'commercial' ? 1.2 : 0);
+  if (lvl && lvl >= 1 && lvl <= 65) return lvl * 3.25 + (tags.building === 'commercial' ? 1.2 : 0);
 
   const rnd = mulberry32(hashStr(String(id)));
   const t = tags.building || 'yes';
@@ -117,12 +157,13 @@ const ROAD_RANK = {
   pedestrian: 0, footway: 0, path: 0, cycleway: 0, steps: 2
 };
 
-async function fetchOverpass(bbox, onStatus) {
+async function fetchOverpass(bbox, sizeM, onStatus) {
   const bb = `${bbox.south.toFixed(6)},${bbox.west.toFixed(6)},${bbox.north.toFixed(6)},${bbox.east.toFixed(6)}`;
-  const query = `[out:json][timeout:30];(
+  const relBlock = sizeM <= 650 ? `relation["building"](${bb});` : '';
+  const query = `[out:json][timeout:35];(
     way["building"](${bb});
     way["building:part"](${bb});
-    relation["building"](${bb});
+    ${relBlock}
     way["highway"](${bb});
     way["barrier"="wall"](${bb});
     way["barrier"="fence"](${bb});
@@ -142,11 +183,17 @@ async function fetchOverpass(bbox, onStatus) {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: 'data=' + encodeURIComponent(query)
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
-    } catch (e) { lastErr = e; }
+      if (!res.ok) throw new Error(`HTTP ${res.status} on ${new URL(url).hostname}`);
+      const text = await res.text();
+      if (text.trim().startsWith('<')) throw new Error(`Server busy (XML timeout) on ${new URL(url).hostname}`);
+      return JSON.parse(text);
+    } catch (e) {
+      lastErr = e;
+    }
   }
-  throw lastErr || new Error('Overpass API unavailable');
+  throw new Error(sizeM > 600
+    ? 'OSM servers busy on large area — try 400m or 600m.'
+    : (lastErr?.message || 'Overpass API unavailable'));
 }
 
 export async function extractCitySnapshot(lat, lon, sizeM, onStatus) {
@@ -154,7 +201,7 @@ export async function extractCitySnapshot(lat, lon, sizeM, onStatus) {
   const bbox = proj.bbox(sizeM * 0.5);
   const [terrain, osm] = await Promise.all([
     fetchTerrariumGrid(bbox, proj, sizeM, 28, onStatus),
-    fetchOverpass(bbox, onStatus)
+    fetchOverpass(bbox, sizeM, onStatus)
   ]);
 
   const buildings = [], roads = [], waters = [], parks = [], lots = [], walls = [], trees = [];
@@ -170,8 +217,6 @@ export async function extractCitySnapshot(lat, lon, sizeM, onStatus) {
       trees.push([Number(p.x.toFixed(2)), Number(p.z.toFixed(2))]);
       continue;
     }
-
-    // Handle multipolygon building relations (big offices, malls, churches!)
     if (el.type === 'relation' && tags.building && Array.isArray(el.members)) {
       for (const m of el.members) {
         if (m.role === 'outer' && Array.isArray(m.geometry) && m.geometry.length >= 4) {
@@ -184,7 +229,6 @@ export async function extractCitySnapshot(lat, lon, sizeM, onStatus) {
       }
       continue;
     }
-
     if (el.type !== 'way' || !el.geometry || el.geometry.length < 2) continue;
     const rawPts = toPts(el.geometry);
 
@@ -225,7 +269,7 @@ export async function extractCitySnapshot(lat, lon, sizeM, onStatus) {
   }
 
   return {
-    version: '1.1',
+    version: '1.2',
     meta: { centerLat: lat, centerLon: lon, sizeM, createdAt: new Date().toISOString() },
     terrain, buildings, roads, waters, parks, lots, walls, trees
   };
@@ -258,5 +302,5 @@ export function parseUploadedFile(text) {
       const p = proj.toLocal(g.coordinates[1], g.coordinates[0]); trees.push([Number(p.x.toFixed(2)), Number(p.z.toFixed(2))]);
     }
   }
-  return { version: '1.1', meta: { centerLat: lat0, centerLon: lon0, sizeM: 500, createdAt: new Date().toISOString() }, terrain: { gridRes: 2, sizeM: 500, baseElev: 0, heights: [0,0,0,0] }, buildings, roads, waters: [], parks: [], lots: [], walls: [], trees };
+  return { version: '1.2', meta: { centerLat: lat0, centerLon: lon0, sizeM: 500, createdAt: new Date().toISOString() }, terrain: { gridRes: 2, sizeM: 500, baseElev: 0, heights: [0,0,0,0] }, buildings, roads, waters: [], parks: [], lots: [], walls: [], trees };
 }
