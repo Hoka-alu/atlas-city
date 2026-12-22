@@ -2,15 +2,18 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { hashStr, mulberry32 } from './projection.js';
 
+const lerp = (a, b, t) => a + (b - a) * t;
+
 function mergeGeos(list, withUV = false) {
+  const valid = list.filter(g => g?.attributes?.position?.count > 0);
   let total = 0;
-  for (const g of list) total += g.attributes.position.count;
+  for (const g of valid) total += g.attributes.position.count;
   const pos = new Float32Array(total * 3);
   const nor = new Float32Array(total * 3);
   const col = new Float32Array(total * 3);
   const uv = withUV ? new Float32Array(total * 2) : null;
   let off = 0;
-  for (const g of list) {
+  for (const g of valid) {
     const n = g.attributes.position.count;
     pos.set(g.attributes.position.array, off * 3);
     nor.set(g.attributes.normal.array, off * 3);
@@ -41,21 +44,18 @@ function makeSampler(terrain) {
   };
 }
 
-// Procedural Window Facade Texture Atlas (world-space tiled per 12m wide x 12.8m / 4 floors tall!)
+// Procedural Window Facade Texture Atlas (12m wide x 12.8m / 4 floors tall)
 function makeFacadeTexture(nightMode = false) {
   const W = 512, H = 512;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#e8e2d9'; ctx.fillRect(0, 0, W, H);
 
-  // Subtle plaster/concrete tonal grain
   for (let i = 0; i < 4500; i++) {
     ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.035)' : 'rgba(255,255,255,0.04)';
     ctx.fillRect((i * 197) % W, (i * 317) % H, 3, 2);
   }
-  // 4 horizontal floor slabs + subtle cornice drip shadows
-  const rows = 4, cols = 4;
-  const cw = W / cols, rh = H / rows;
+  const rows = 4, cols = 4, cw = W / cols, rh = H / rows;
   for (let r = 0; r < rows; r++) {
     const y0 = r * rh;
     ctx.fillStyle = 'rgba(30,26,22,0.16)'; ctx.fillRect(0, y0, W, 6);
@@ -64,9 +64,7 @@ function makeFacadeTexture(nightMode = false) {
       const x0 = cl * cw;
       const lit = ((r * 7 + cl * 13) % 5 === 0) || (r === 3 && cl % 2 === 0);
       const wx = x0 + 18, wy = y0 + 22, ww = cw - 36, wh = rh - 44;
-      // Window recess frame
       ctx.fillStyle = '#393f46'; ctx.fillRect(wx - 4, wy - 4, ww + 8, wh + 8);
-      // Window glazing
       const wg = ctx.createLinearGradient(wx, wy, wx, wy + wh);
       if (nightMode && lit) {
         wg.addColorStop(0, '#ffe4a6'); wg.addColorStop(1, '#c98a3b');
@@ -76,10 +74,8 @@ function makeFacadeTexture(nightMode = false) {
         wg.addColorStop(0, '#5a7890'); wg.addColorStop(0.55, '#3b5368'); wg.addColorStop(1, '#263442');
       }
       ctx.fillStyle = wg; ctx.fillRect(wx, wy, ww, wh);
-      // Crisp mullions + interior curtain line
       ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.fillRect(wx + ww * 0.48, wy, 3, wh);
       ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.fillRect(wx, wy + wh * 0.45, ww, 2);
-      // Window sill
       ctx.fillStyle = '#d4cdc2'; ctx.fillRect(wx - 6, wy + wh + 2, ww + 12, 6);
     }
   }
@@ -90,7 +86,7 @@ function makeFacadeTexture(nightMode = false) {
   return t;
 }
 
-// Procedural Asphalt Road Texture with crisp dashed lane line & edge shoulders
+// Procedural Asphalt Road Texture with shoulder edge lines & dashed centerline
 function makeRoadTexture() {
   const W = 256, H = 256;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -100,10 +96,8 @@ function makeRoadTexture() {
     ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.08)';
     ctx.fillRect((i * 157) % W, (i * 293) % H, 2, 2);
   }
-  // Subtle shoulder edge stripes
   ctx.fillStyle = 'rgba(235,230,220,0.55)';
   ctx.fillRect(10, 0, 5, H); ctx.fillRect(W - 15, 0, 5, H);
-  // Crisp dashed center divider
   ctx.fillStyle = 'rgba(248,216,138,0.78)';
   ctx.fillRect(W / 2 - 4, 24, 8, 86);
   ctx.fillRect(W / 2 - 4, 152, 8, 86);
@@ -118,13 +112,13 @@ function makeRoadTexture() {
 function makeSkyDome(moodIdx) {
   const c = document.createElement('canvas'); c.width = 16; c.height = 128;
   const ctx = c.getContext('2d'), g = ctx.createLinearGradient(0, 0, 0, 128);
-  if (moodIdx === 0) { // Golden Hour
+  if (moodIdx === 0) {
     g.addColorStop(0.0, '#3e5e7a'); g.addColorStop(0.38, '#a69a88');
     g.addColorStop(0.54, '#e9be8d'); g.addColorStop(0.75, '#7a6856'); g.addColorStop(1.0, '#463c32');
-  } else if (moodIdx === 1) { // Noon
+  } else if (moodIdx === 1) {
     g.addColorStop(0.0, '#4d88c4'); g.addColorStop(0.45, '#b6d5ed');
     g.addColorStop(0.58, '#dbe6ed'); g.addColorStop(1.0, '#8d969c');
-  } else { // Night
+  } else {
     g.addColorStop(0.0, '#070c1a'); g.addColorStop(0.45, '#162138');
     g.addColorStop(0.56, '#28253d'); g.addColorStop(1.0, '#090c14');
   }
@@ -133,7 +127,6 @@ function makeSkyDome(moodIdx) {
   return t;
 }
 
-// Subdivide every polyline every ~6m so roads hug terrain ridges with ZERO clipping!
 function subdividePts(pts, maxSeg = 6.0) {
   const out = [];
   for (let i = 0; i < pts.length - 1; i++) {
@@ -178,8 +171,7 @@ function buildRibbon(pts, width, sample, extraY, bridge, colorHex, withUV = fals
     dist += len;
   }
 
-  // Smooth circular cap discs at interior/end joints for seamless rounded intersections!
-  if (width >= 4.0) {
+  if (width >= 4.0 && dPts.length >= 2) {
     const segs = 8;
     for (let i = 0; i < dPts.length; i += Math.max(1, dPts.length - 1)) {
       const p = dPts[i], y = sample(p[0], p[1]) + extraY - 0.004;
@@ -200,14 +192,13 @@ function buildRibbon(pts, width, sample, extraY, bridge, colorHex, withUV = fals
   return g;
 }
 
-// True stepped stone staircase geometry (amazing on Porto slopes!)
 function buildSteps(pts, width, sample) {
   const pos = [], nor = [], col = [];
   const halfW = width * 0.5, c = new THREE.Color(0xc8bfb0);
   const a = pts[0], b = pts[pts.length - 1];
   const ya = sample(a[0], a[1]), yb = sample(b[0], b[1]);
   const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz);
-  if (len < 0.5) return new THREE.BufferGeometry();
+  if (len < 0.5) return null;
   const count = Math.max(4, Math.min(60, Math.round(Math.max(Math.abs(yb - ya) / 0.18, len / 0.45))));
   const nx = -dz / len, nz = dx / len;
   for (let i = 0; i < count; i++) {
@@ -226,7 +217,6 @@ function buildSteps(pts, width, sample) {
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   return g;
 }
-const lerp = (a, b, t) => a + (b - a) * t;
 
 export class CityEngine3D {
   constructor(canvas, onStats) {
@@ -358,7 +348,7 @@ export class CityEngine3D {
       this.root.add(new THREE.Mesh(mergeGeos(wGeos), m));
     }
 
-    // 3. Roads (Textured Asphalt w/ Lanes), Raised Sidewalks/Curbs, Stairs & Bridge Piers!
+    // 3. Roads (Textured Asphalt w/ Lanes), Raised Sidewalks/Curbs, Stairs & Bridge Piers
     const roadGeos = [], curbGeos = [], stepGeos = [], pierGeos = [];
     const lampSpots = [], autoTrees = [...(trees || [])];
     const halfBox = sizeM * 0.48;
@@ -369,15 +359,14 @@ export class CityEngine3D {
       const rOff = r.bridge ? 2.0 : (0.28 + rank * 0.018);
 
       if (r.steps) {
-        stepGeos.push(buildSteps(r.pts, r.width, sample));
+        const sg = buildSteps(r.pts, r.width, sample);
+        if (sg) stepGeos.push(sg);
         continue;
       }
       if (isVehicular) {
-        // Raised concrete sidewalk & beveled curb apron underneath road!
         curbGeos.push(buildRibbon(r.pts, r.width + 2.8, sample, rOff - 0.08, r.bridge, 0xbab1a3, false));
         roadGeos.push(buildRibbon(r.pts, r.width, sample, rOff, r.bridge, 0xffffff, true));
 
-        // Space streetlights & tropical/avenue trees neatly along primary–residential sidewalks
         if (!r.bridge && r.width >= 5.2) {
           let acc = 0, tAcc = 0;
           for (let i = 0; i < r.pts.length - 1; i++) {
@@ -394,7 +383,6 @@ export class CityEngine3D {
             }
           }
         }
-        // Bridge piers dropping straight to terrain
         if (r.bridge && r.pts.length >= 2) {
           const dPts = subdividePts(r.pts, 18);
           for (let i = 1; i < dPts.length - 1; i++) {
@@ -416,7 +404,7 @@ export class CityEngine3D {
     if (pierGeos.length) { const m = new THREE.MeshLambertMaterial({ color: 0x999286 }); this.mats.push(m); this.root.add(new THREE.Mesh(mergeGeos(pierGeos), m)); }
 
     // 4. Lagos/Abuja Compound Perimeter Walls (`barrier=wall/fence`)
-    const wallGeos = [];
+    const fenceGeos = [];
     for (const wl of walls || []) {
       for (let i = 0; i < wl.pts.length - 1; i++) {
         const a = wl.pts[i], b = wl.pts[i + 1];
@@ -426,10 +414,10 @@ export class CityEngine3D {
         const wg = new THREE.BoxGeometry(len, wl.h + 1.0, 0.35);
         wg.rotateY(-Math.atan2(dz, dx));
         wg.translate((a[0] + b[0]) * 0.5, yc + wl.h * 0.5 - 0.5, (a[1] + b[1]) * 0.5);
-        wallGeos.push(wg.toNonIndexed());
+        fenceGeos.push(wg.toNonIndexed());
       }
     }
-    if (wallGeos.length) { const m = new THREE.MeshLambertMaterial({ color: 0xd4c8b8 }); this.mats.push(m); this.root.add(new THREE.Mesh(mergeGeos(wallGeos), m)); }
+    if (fenceGeos.length) { const m = new THREE.MeshLambertMaterial({ color: 0xd4c8b8 }); this.mats.push(m); this.root.add(new THREE.Mesh(mergeGeos(fenceGeos), m)); }
 
     // 5. Buildings — Split into Textured Window Walls (world-space UVs!) & Clean Roof Caps
     const wallGeos = [], roofGeos = [];
@@ -503,7 +491,7 @@ export class CityEngine3D {
       this.root.add(new THREE.Mesh(mergeGeos(roofGeos), m));
     }
 
-    // 6. Instanced Roadside Streetlights (2 draw calls!)
+    // 6. Instanced Roadside Streetlights
     if (lampSpots.length) {
       const poleG = new THREE.CylinderGeometry(0.09, 0.14, 7.2, 6); poleG.translate(0, 3.6, 0);
       const headG = new THREE.BoxGeometry(0.35, 0.18, 0.75); headG.translate(0, 7.2, 0.35);
@@ -520,7 +508,7 @@ export class CityEngine3D {
       this.root.add(poles, heads);
     }
 
-    // 7. Instanced Trees (Tropical Palms in Lagos/Abuja vs Broadleaves in Europe/Tokyo!)
+    // 7. Instanced Trees (Tropical Palms in Lagos/Abuja vs Broadleaves elsewhere)
     if (autoTrees.length) {
       const trunkG = new THREE.CylinderGeometry(0.18, 0.28, isTropical ? 7.0 : 3.2, 6);
       trunkG.translate(0, isTropical ? 3.5 : 1.6, 0);
