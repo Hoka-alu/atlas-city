@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 
-// GLSL ES 1.00 safe for PowerVR GE8320/8322 (zero mat3(mat4) casts!)
 const INT_VERT = `
   attribute vec3 aTangent;
   attribute float aStyle;
@@ -91,7 +90,6 @@ const INT_FRAG = `
     vec2 fv = fract(vUv);
     float rnd = hash21(cell + vec2(st * 17.3, isStorefront ? 91.0 : 0.0));
 
-    // Solarpunk emerald sky-terrace band every other floor
     if (uSolar > 0.5 && !isStorefront && fv.y < 0.14 && mod(cell.y, 2.0) < 0.5) {
       vec3 gCol = vec3(0.20, 0.52, 0.28) * (0.86 + hash21(floor(vUv * 12.0)) * 0.28) * lightEnv;
       gl_FragColor = vec4(mix(gCol, uFogCol, fogF), 1.0);
@@ -107,8 +105,7 @@ const INT_FRAG = `
     if (!inWindow) {
       if (fv.y < 0.055) outCol *= 0.80;
       else if (fv.y > fyBot - 0.045 && fv.y <= fyBot && fv.x > fx - 0.03 && fv.x < 1.0 - fx + 0.03) outCol *= 1.14;
-      // Subtle vertical edge seam pilaster darkening between snapped room bays
-      if (fv.x < 0.025 || fv.x > 0.975) outCol *= 0.92;
+      if (fv.x < 0.025 || fv.x > 0.975) outCol *= 0.91;
     } else {
       vec2 wuv = vec2((fv.x - fx) / (1.0 - fx * 2.0), (fv.y - fyBot) / (1.0 - fyBot - fyTop));
       float frame = step(wuv.x, 0.035) + step(0.965, wuv.x) + step(wuv.y, 0.04) + step(0.96, wuv.y);
