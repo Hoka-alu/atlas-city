@@ -37,7 +37,6 @@ function getTiles(bbox, zoom) {
   for (let ty = Math.floor(nw.y); ty <= Math.floor(se.y); ty++) for (let tx = Math.floor(nw.x); tx <= Math.floor(se.x); tx++) out.push([tx, ty]);
   return out.slice(0, 4);
 }
-
 async function readLayers(urls, bbox, names, libs, ms = 9500) {
   for (const url of urls) {
     try {
@@ -53,7 +52,6 @@ async function readLayers(urls, bbox, names, libs, ms = 9500) {
   }
   return { ok: false, items: [] };
 }
-
 function ringToLocal(ring, proj) {
   const out = [];
   for (const [lo, la] of ring) {
@@ -92,7 +90,6 @@ export async function fetchPMTilesStack(bbox, proj, sizeM, onStatus) {
     out.buildings.sort((a,b)=>Math.hypot(a.cx,a.cz)-Math.hypot(b.cx,b.cz)); if (out.buildings.length>520) out.buildings.length=520;
     out.status.ovtB = `ok:${out.buildings.length}`;
   }
-
   if (pRes.status === 'fulfilled' && pRes.value.ok) {
     for (const { gj } of pRes.value.items) {
       if (gj.geometry?.type !== 'Point') continue;
@@ -104,7 +101,6 @@ export async function fetchPMTilesStack(bbox, proj, sizeM, onStatus) {
     out.places.sort((a,b)=>Math.hypot(a.x,a.z)-Math.hypot(b.x,b.z)); if (out.places.length>48) out.places.length=48;
     out.status.ovtP = `ok:${out.places.length}`;
   }
-
   if (baseRes.status === 'fulfilled' && baseRes.value.ok) {
     for (const { layer, gj } of baseRes.value.items) {
       const g = gj.geometry, pr = gj.properties || {};
