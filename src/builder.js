@@ -57,14 +57,10 @@ function makePoiAtlas(places) {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
 }
 
-// Smooth 512px micro-grain concrete/sandstone ground (ZERO chunky polka-dots!)
 function makeGroundTexture() {
   const S = 512, c = document.createElement('canvas'); c.width = c.height = S; const ctx = c.getContext('2d');
   ctx.fillStyle = '#cbc1b1'; ctx.fillRect(0, 0, S, S);
-  for (let i = 0; i < 14000; i++) {
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.032)' : 'rgba(255,248,236,0.036)';
-    ctx.fillRect((i * 193) % S, (i * 337) % S, 2, 2);
-  }
+  for (let i = 0; i < 14000; i++) { ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.032)' : 'rgba(255,248,236,0.036)'; ctx.fillRect((i * 193) % S, (i * 337) % S, 2, 2); }
   ctx.strokeStyle = 'rgba(78,72,62,0.06)'; ctx.lineWidth = 1.5;
   for (let x = 0; x < S; x += 128) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, S); ctx.stroke(); }
   for (let y = 0; y < S; y += 128) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(S, y); ctx.stroke(); }
@@ -104,6 +100,13 @@ function makeBroadLeafGeo() {
   const parts=[]; for(const[ox,oy,oz,r] of [[0,4.9,0,2.3],[1.2,4.3,0.8,1.6],[-1.1,4.4,-0.7,1.7]]){ const g=new THREE.IcosahedronGeometry(r,0); g.translate(ox,oy,oz); parts.push(g.toNonIndexed()); }
   return mergeGeos(parts);
 }
+// Sleek 3-tier setback skyline silhouette (replaces giant blocky horizon cubes!)
+function makeSetbackTowerGeo() {
+  const base = new THREE.BoxGeometry(1.0, 0.56, 0.90); base.translate(0, 0.28, 0);
+  const mid  = new THREE.BoxGeometry(0.76, 0.30, 0.72); mid.translate(0, 0.71, 0);
+  const crown = new THREE.BoxGeometry(0.48, 0.14, 0.48); crown.translate(0, 0.93, 0);
+  return mergeGeos([base.toNonIndexed(), mid.toNonIndexed(), crown.toNonIndexed()]);
+}
 
 export class CityEngine3D {
   constructor(canvas, onStats) {
@@ -118,7 +121,6 @@ export class CityEngine3D {
     this.controls.maxPolarAngle = Math.PI * 0.495;
 
     this.root = new THREE.Group(); this.scene.add(this.root);
-    // FIX: skyMesh radius 820 < Walk far (1150) AND Orbit far (1900) => ZERO black sky in Walk Mode!
     this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(820, 16, 12), new THREE.MeshBasicMaterial({ map: makeSkyDome(0), side: THREE.BackSide, fog: false }));
     this.scene.add(this.skyMesh);
     this.horizonDisc = new THREE.Mesh(new THREE.CircleGeometry(800, 32), new THREE.MeshBasicMaterial({ color: 0xa0917e }));
@@ -149,7 +151,8 @@ export class CityEngine3D {
     this.roofMat = new THREE.MeshLambertMaterial({ map: this.roofTex, vertexColors: true });
     this.detailMat = new THREE.MeshLambertMaterial({ vertexColors: true });
     this.awningMat = new THREE.MeshLambertMaterial({ map: this.awningTex, vertexColors: true });
-    this.poiMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
+    // FIX: FrontSide ONLY => ZERO backwards mirrored text through walls!
+    this.poiMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.FrontSide });
     this.poleMat = new THREE.MeshLambertMaterial({ color: 0x485260 });
     this.lampGlowMat = new THREE.MeshBasicMaterial({ color: 0xebe4da });
     this.poolMat = new THREE.MeshBasicMaterial({ map: this.lampHaloTex, transparent: true, opacity: 0.52, blending: THREE.AdditiveBlending, depthWrite: false });
@@ -179,7 +182,7 @@ export class CityEngine3D {
     this.walkMode = false; this.walkStart = { x: 0, y: 2, z: 40, ang: 0 }; this.walkMove = 0;
     this.buildingMeta = []; this.pickMeshes = []; this.summaryText = 'No snapshot loaded';
 
-    const pb = document.querySelector('.topbar .badge'); if (pb) pb.textContent = 'PHASE 6B';
+    const pb = document.querySelector('.topbar .badge'); if (pb) pb.textContent = 'PHASE 6B+';
     this.injectUI(); this.bindInspector(); this.applyMood(0);
     this.clock = new THREE.Clock(); this.frames = 0; this.timer = 0; this.smoothMs = 16.6;
     this.resize(); window.addEventListener('resize', () => this.resize());
@@ -230,7 +233,6 @@ export class CityEngine3D {
     this.walkMode = !this.walkMode; btn.classList.toggle('active', this.walkMode);
     const pad = document.getElementById('walkPad'); if (pad) pad.style.display = this.walkMode ? 'flex' : 'none';
     if (this.walkMode) {
-      // FIX: far = 1150 > skyMesh radius 820 => crisp sunlit sky in Walk Mode!
       this.camera.near = 0.35; this.camera.far = 1150; this.camera.updateProjectionMatrix();
       const ws = this.walkStart; this.camera.position.set(ws.x, ws.y + 2.0, ws.z);
       this.controls.target.set(ws.x + Math.sin(ws.ang) * 20, ws.y + 2.2, ws.z + Math.cos(ws.ang) * 20);
@@ -251,13 +253,13 @@ export class CityEngine3D {
   applyMood(idx) {
     this.moodIdx = idx % 3;
     const cfg = [
-      { bg: 0xa6947e, hor: 0x9b8b77, fog: 0.0012, sc: 0xffe0b0, si: 1.75, hc: 0xfff3de, hgc: 0x86847e, hi: 1.15, night: 0 },
-      { bg: 0xc2d8ea, hor: 0x9fa9b0, fog: 0.0011, sc: 0xffffff, si: 1.65, hc: 0xffffff, hgc: 0x8c969e, hi: 1.20, night: 0 },
-      { bg: 0x10192e, hor: 0x121b30, fog: 0.0016, sc: 0x94c0f4, si: 0.95, hc: 0x45608e, hgc: 0x263248, hi: 0.90, night: 1 }
+      { bg: 0xa6947e, hor: 0x9b8b77, fog: 0.0014, sc: 0xffe0b0, si: 1.75, hc: 0xfff3de, hgc: 0x86847e, hi: 1.15, night: 0 },
+      { bg: 0xc2d8ea, hor: 0x9fa9b0, fog: 0.0013, sc: 0xffffff, si: 1.65, hc: 0xffffff, hgc: 0x8c969e, hi: 1.20, night: 0 },
+      { bg: 0x10192e, hor: 0x121b30, fog: 0.0017, sc: 0x94c0f4, si: 0.95, hc: 0x45608e, hgc: 0x263248, hi: 0.90, night: 1 }
     ][this.moodIdx];
     this.skyMesh.material.map?.dispose(); this.skyMesh.material.map = makeSkyDome(this.moodIdx);
     this.horizonDisc.material.color.setHex(cfg.hor);
-    this.skylineMat.color.setHex(this.moodIdx === 2 ? 0x1c2b46 : (this.moodIdx === 1 ? 0xa3b3c2 : 0x9b8c78));
+    this.skylineMat.color.setHex(this.moodIdx === 2 ? 0x1a2842 : (this.moodIdx === 1 ? 0xa9bac8 : 0xa5937e));
     this.scene.fog = new THREE.FogExp2(cfg.bg, cfg.fog);
     this.sun.color.setHex(cfg.sc); this.sun.intensity = cfg.si; this.hemi.color.setHex(cfg.hc); this.hemi.groundColor.setHex(cfg.hgc); this.hemi.intensity = cfg.hi;
     const u = this.wallShaderMat.uniforms;
@@ -337,7 +339,7 @@ export class CityEngine3D {
             nObj.w = Math.max(nObj.w, r.width); nObj.arms.push([other[0] - p[0], other[1] - p[1], r.width]);
           }
           if (!r.bridge && r.width >= 4.8) {
-            let acc = 0, tAcc = 0, pAcc = 6, uAcc = 0; // Offset pAcc by +6m so benches never hit poles!
+            let acc = 0, tAcc = 0, pAcc = 6, uAcc = 0;
             for (let i = 0; i < run.length - 1; i++) {
               const a = run[i], b = run[i + 1], dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz); if (len < 1) continue;
               const nx = -dz / len, nz = dx / len, ang = Math.atan2(dx, dz);
@@ -392,7 +394,6 @@ export class CityEngine3D {
     const arch = buildArchitecture({ buildings, parks, waters, lots, places, roadSegs, sample, half, sizeM, centerLat: meta?.centerLat || 0, centerLon: meta?.centerLon || 0, infillOn: this.infillOn });
     this.buildingMeta = arch.meta; autoTrees.push(...arch.extraTrees);
 
-    // Collision-safe Walk Spawn (guarantees camera NEVER drops inside a building!)
     walkCandidates.sort((a, b) => b.len - a.len);
     const safeSpot = walkCandidates.find(c => !arch.acceptedBoxes.some(ab => c.x >= ab.bb.minX - 2 && c.x <= ab.bb.maxX + 2 && c.z >= ab.bb.minZ - 2 && c.z <= ab.bb.maxZ + 2));
     if (safeSpot) this.walkStart = { x: safeSpot.x, y: safeSpot.y + 0.35, z: safeSpot.z, ang: safeSpot.ang };
@@ -405,14 +406,13 @@ export class CityEngine3D {
     if (arch.padGeos.length) { this.padMesh = new THREE.Mesh(mergeGeos(arch.padGeos, true), this.padMat); this.padMesh.visible = this.biomeIdx === 1; this.root.add(this.padMesh); }
     if (arch.signGeos.length && places?.length) { this.poiMat.map?.dispose(); this.poiMat.map = makePoiAtlas(places); this.poiMat.needsUpdate = true; this.root.add(new THREE.Mesh(mergeGeos(arch.signGeos, true), this.poiMat)); }
 
-    // Setback Distant Skyline Towers grounded cleanly into haze!
-    const skyBoxG = new THREE.BoxGeometry(1, 1, 1); skyBoxG.translate(0, 0.5, 0);
-    const skyInst = new THREE.InstancedMesh(skyBoxG, this.skylineMat, 30);
+    // FIX: Slim multi-tier setback horizon skyline towers (replaces giant gray cubes!)
+    const skyInst = new THREE.InstancedMesh(makeSetbackTowerGeo(), this.skylineMat, 34);
     const dummy = new THREE.Object3D(), srnd = mulberry32(77);
-    for (let i = 0; i < 30; i++) {
-      const a = (i / 30) * Math.PI * 2 + (srnd() - 0.5) * 0.14, dist = half + 115 + srnd() * 140;
-      dummy.position.set(Math.cos(a) * dist, minT - 12, Math.sin(a) * dist);
-      dummy.rotation.set(0, srnd() * Math.PI, 0); dummy.scale.set(22 + srnd() * 32, 24 + srnd() * 58, 22 + srnd() * 26);
+    for (let i = 0; i < 34; i++) {
+      const a = (i / 34) * Math.PI * 2 + (srnd() - 0.5) * 0.14, dist = half + 135 + srnd() * 140;
+      dummy.position.set(Math.cos(a) * dist, minT - 10, Math.sin(a) * dist);
+      dummy.rotation.set(0, srnd() * Math.PI, 0); dummy.scale.set(14 + srnd() * 14, 22 + srnd() * 52, 14 + srnd() * 14);
       dummy.updateMatrix(); skyInst.setMatrixAt(i, dummy.matrix);
     }
     this.root.add(skyInst);
