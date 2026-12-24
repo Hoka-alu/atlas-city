@@ -83,28 +83,11 @@ function computeMiterFrames(pts, maxSeg = 7.0) {
   return { dPts, miters, dists, n };
 }
 
-export function buildMiterRibbon(pts, width, sample, extraY, bridge, colorHex, withUV = false) {
-  const fr = computeMiterFrames(pts, 7.0); if (!fr) return null;
-  const { dPts, miters, dists, n } = fr, hw = width * 0.5, c = new THREE.Color(colorHex);
-  const pos = [], nor = [], col = [], uv = withUV ? [] : null, L = [], R = [];
-  for (let i = 0; i < n; i++) {
-    const [mx, mz, sc] = miters[i], arc = bridge ? Math.sin((i/(n-1))*Math.PI)*3.6 : 0;
-    const y = sample(dPts[i][0], dPts[i][1]) + extraY + arc;
-    L.push([dPts[i][0] + mx*hw*sc, y, dPts[i][1] + mz*hw*sc]);
-    R.push([dPts[i][0] - mx*hw*sc, y, dPts[i][1] - mz*hw*sc]);
-  }
-  for (let i = 0; i < n - 1; i++) {
-    const u0 = dists[i]/14, u1 = dists[i+1]/14;
-    pushQuadDir(pos, nor, col, uv, L[i], R[i], R[i+1], L[i+1], 0, 1, 0, c.r, c.g, c.b, [0,u0],[1,u0],[1,u1],[0,u1]);
-  }
-  return makeBuf(pos, nor, col, uv);
-}
-
-export function buildRoadWithCurbs(pts, width, sample, roadOff, bridge, swWidth = 1.9, solarOn = false, roadId = null, allSegs = []) {
+export function buildRoadWithCurbs(pts, width, sample, roadOff, bridge, swWidth = 1.9, solarOn = false, roadId = null, allSegs = [], roadIdx = 0, isUnpaved = false) {
   const fr = computeMiterFrames(pts, 7.0); if (!fr) return null;
   const { dPts, miters, dists, n } = fr, hw = width * 0.5, swOuter = hw + swWidth, curbH = 0.16;
-  const rP=[],rN=[],rC=[],rU=[], sP=[],sN=[],sC=[],sU=[], gP=[],gN=[],gC=[],gU=[], slP=[],slN=[],slC=[];
-  const lRoad=[],rRoad=[],lSwIn=[],lSwOut=[],rSwIn=[],rSwOut=[];
+  const rP=[],rN=[],rC=[],rU=[], sP=[],sN=[],sC=[],sU=[], gP=[],gN=[],gC=[],gU=[], vP=[],vN=[],vC=[], slP=[],slN=[],slC=[];
+  const lRoad=[],rRoad=[],lSwIn=[],lSwOut=[],rSwIn=[],rSwOut=[],lVerge=[],rVerge=[];
   for (let i = 0; i < n; i++) {
     const [mx, mz, sc] = miters[i], px = dPts[i][0], pz = dPts[i][1];
     const arc = bridge ? Math.sin((i / (n - 1)) * Math.PI) * 3.6 : 0;
@@ -113,12 +96,14 @@ export function buildRoadWithCurbs(pts, width, sample, roadOff, bridge, swWidth 
     lRoad.push([px + mx*hw*sc, yr, pz + mz*hw*sc]); rRoad.push([px - mx*hw*sc, yr, pz - mz*hw*sc]);
     lSwIn.push([px + mx*hw*sc, ysw, pz + mz*hw*sc]); rSwIn.push([px - mx*hw*sc, ysw, pz - mz*hw*sc]);
     lSwOut.push([px + mx*swOuter*sc, ysw, pz + mz*swOuter*sc]); rSwOut.push([px - mx*swOuter*sc, ysw, pz - mz*swOuter*sc]);
+    const vxL = px + mx*(hw+1.55)*sc, vzL = pz + mz*(hw+1.55)*sc;
+    const vxR = px - mx*(hw+1.55)*sc, vzR = pz - mz*(hw+1.55)*sc;
+    lVerge.push([vxL, sample(vxL, vzL) + 0.03, vzL]); rVerge.push([vxR, sample(vxR, vzR) + 0.03, vzR]);
   }
 
   const hitsOtherRoad = (x, z, pad = 0.45) => {
     for (let k = 0; k < allSegs.length; k++) {
-      const sg = allSegs[k];
-      if (sg.id === roadId || sg.bridge) continue;
+      const sg = allSegs[k]; if (sg.id === roadId || sg.bridge) continue;
       if (distToSegment(x, z, sg.a, sg.b) < sg.w * 0.5 + pad) return true;
     }
     return false;
@@ -146,17 +131,19 @@ export function buildRoadWithCurbs(pts, width, sample, roadOff, bridge, swWidth 
     const rCx = (rSwIn[i][0]+rSwIn[i+1][0]+rSwOut[i][0]+rSwOut[i+1][0])*0.25;
     const rCz = (rSwIn[i][2]+rSwIn[i+1][2]+rSwOut[i][2]+rSwOut[i+1][2])*0.25;
 
+    // Unpaved laterite roads get soft sloped earthy/grassy verges — NO showroom concrete curbs!
+    if (isUnpaved) {
+      if (!hitsOtherRoad(lCx, lCz, 0.55)) pushQuadDir(vP,vN,vC,null, lVerge[i],lRoad[i],lRoad[i+1],lVerge[i+1], 0,1,0, 0.44,0.38,0.24);
+      if (!hitsOtherRoad(rCx, rCz, 0.55)) pushQuadDir(vP,vN,vC,null, rRoad[i],rVerge[i],rVerge[i+1],rRoad[i+1], 0,1,0, 0.44,0.38,0.24);
+      continue;
+    }
+
     if (!hitsOtherRoad(lCx, lCz, 0.55)) {
       pushQuadDir(sP,sN,sC,sU, lSwOut[i], lSwIn[i], lSwIn[i+1], lSwOut[i+1], 0,1,0, 1,1,1, [0,su0],[1,su0],[1,su1],[0,su1]);
       pushQuadDir(gP,gN,gC,gU, lRoad[i], lSwIn[i], lSwIn[i+1], lRoad[i+1], -mx,0,-mz, 0.78,0.75,0.70, [su0,0],[su0,0.12],[su1,0.12],[su1,0]);
-      if (solarOn && width >= 5.2) {
-        pushQuadDir(slP,slN,slC,null,
-          [lSwIn[i][0]+mx*0.22,lSwIn[i][1]+0.025,lSwIn[i][2]+mz*0.22], [lSwIn[i][0],lSwIn[i][1]+0.025,lSwIn[i][2]],
-          [lSwIn[i+1][0],lSwIn[i+1][1]+0.025,lSwIn[i+1][2]], [lSwIn[i+1][0]+mx*0.22,lSwIn[i+1][1]+0.025,lSwIn[i+1][2]+mz*0.22],
-          0,1,0, 0.4,0.96,1.0);
-      }
+      if (solarOn && width >= 5.2) pushQuadDir(slP,slN,slC,null, [lSwIn[i][0]+mx*0.22,lSwIn[i][1]+0.025,lSwIn[i][2]+mz*0.22],[lSwIn[i][0],lSwIn[i][1]+0.025,lSwIn[i][2]],[lSwIn[i+1][0],lSwIn[i+1][1]+0.025,lSwIn[i+1][2]],[lSwIn[i+1][0]+mx*0.22,lSwIn[i+1][1]+0.025,lSwIn[i+1][2]+mz*0.22], 0,1,0, 0.4,0.96,1.0);
       const ylT=sample(lSwOut[i][0],lSwOut[i][2]), ylT1=sample(lSwOut[i+1][0],lSwOut[i+1][2]);
-      if (!hitsOtherRoad(lCx, lCz, 1.8) && (lSwOut[i][1]-ylT > 0.78 || lSwOut[i+1][1]-ylT1 > 0.28)) {
+      if (!hitsOtherRoad(lCx, lCz, 1.8) && (lSwOut[i][1]-ylT > 0.78 || lSwOut[i+1][1]-ylT1 > 0.78)) {
         const d0=Math.min(ylT-0.6,lSwOut[i][1]-0.4), d1=Math.min(ylT1-0.6,lSwOut[i+1][1]-0.4);
         pushQuadDir(gP,gN,gC,gU, [lSwOut[i][0],d0,lSwOut[i][2]], lSwOut[i], lSwOut[i+1], [lSwOut[i+1][0],d1,lSwOut[i+1][2]], mx,0,mz, 0.72,0.69,0.64, [su0,0],[su0,1],[su1,1],[su1,0]);
       }
@@ -164,23 +151,21 @@ export function buildRoadWithCurbs(pts, width, sample, roadOff, bridge, swWidth 
     if (!hitsOtherRoad(rCx, rCz, 0.55)) {
       pushQuadDir(sP,sN,sC,sU, rSwIn[i], rSwOut[i], rSwOut[i+1], rSwIn[i+1], 0,1,0, 1,1,1, [0,su0],[1,su0],[1,su1],[0,su1]);
       pushQuadDir(gP,gN,gC,gU, rRoad[i], rSwIn[i], rSwIn[i+1], rRoad[i+1], mx,0,mz, 0.78,0.75,0.70, [su0,0],[su0,0.12],[su1,0.12],[su1,0]);
-      if (solarOn && width >= 5.2) {
-        pushQuadDir(slP,slN,slC,null,
-          [rSwIn[i][0],rSwIn[i][1]+0.025,rSwIn[i][2]], [rSwIn[i][0]-mx*0.22,rSwIn[i][1]+0.025,rSwIn[i][2]-mz*0.22],
-          [rSwIn[i+1][0]-mx*0.22,rSwIn[i+1][1]+0.025,rSwIn[i+1][2]-mz*0.22], [rSwIn[i+1][0],rSwIn[i+1][1]+0.025,rSwIn[i+1][2]],
-          0,1,0, 0.4,0.96,1.0);
-      }
+      if (solarOn && width >= 5.2) pushQuadDir(slP,slN,slC,null, [rSwIn[i][0],rSwIn[i][1]+0.025,rSwIn[i][2]],[rSwIn[i][0]-mx*0.22,rSwIn[i][1]+0.025,rSwIn[i][2]-mz*0.22],[rSwIn[i+1][0]-mx*0.22,rSwIn[i+1][1]+0.025,rSwIn[i+1][2]-mz*0.22],[rSwIn[i+1][0],rSwIn[i+1][1]+0.025,rSwIn[i+1][2]], 0,1,0, 0.4,0.96,1.0);
       const yrT=sample(rSwOut[i][0],rSwOut[i][2]), yrT1=sample(rSwOut[i+1][0],rSwOut[i+1][2]);
-      if (!hitsOtherRoad(rCx, rCz, 1.8) && (rSwOut[i][1]-yrT > 0.78 || rSwOut[i+1][1]-yrT1 > 0.28)) {
+      if (!hitsOtherRoad(rCx, rCz, 1.8) && (rSwOut[i][1]-yrT > 0.78 || rSwOut[i+1][1]-yrT1 > 0.78)) {
         const d0=Math.min(yrT-0.6,rSwOut[i][1]-0.4), d1=Math.min(yrT1-0.6,rSwOut[i+1][1]-0.4);
         pushQuadDir(gP,gN,gC,gU, [rSwOut[i][0],d0,rSwOut[i][2]], rSwOut[i], rSwOut[i+1], [rSwOut[i+1][0],d1,rSwOut[i+1][2]], -mx,0,-mz, 0.72,0.69,0.64, [su0,0],[su0,1],[su1,1],[su1,0]);
       }
     }
   }
+  const roadBuf = makeBuf(rP, rN, rC, rU);
+  roadBuf.setAttribute('aRoadIdx', new THREE.BufferAttribute(new Float32Array(rP.length / 3).fill(roadIdx), 1));
   return {
-    road: makeBuf(rP, rN, rC, rU),
+    road: roadBuf,
     sidewalk: sP.length ? makeBuf(sP, sN, sC, sU) : null,
     granite: gP.length ? makeBuf(gP, gN, gC, gU) : null,
+    verge: vP.length ? makeBuf(vP, vN, vC, null) : null,
     solar: slP.length ? makeBuf(slP, slN, slC, null) : null
   };
 }
