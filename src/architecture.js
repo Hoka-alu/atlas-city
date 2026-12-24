@@ -103,7 +103,7 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
     const pts=b.pts, h=b.h, area=b.area, obb=b.obb||computeOBB(pts);
     let minY=Infinity, maxY=-Infinity;
     for (const [x,z] of pts) { const y=sample(x,z); if(y<minY)minY=y; if(y>maxY)maxY=y; }
-    const baseY=minY-4.0, topY=maxY+h;
+    const baseY = minY - Math.max(4.5, (maxY - minY) + 4.5), topY = maxY + h;
     meta.push({ src:b.src, type:b.type, h, area, cx:b.cx, cz:b.cz });
 
     const sk=new THREE.Shape(); pts.forEach(([x,z],i)=>{ const ox=b.cx+(x-b.cx)*1.12, oz=b.cz+(z-b.cz)*1.12; if(i===0)sk.moveTo(ox,-oz);else sk.lineTo(ox,-oz); });
