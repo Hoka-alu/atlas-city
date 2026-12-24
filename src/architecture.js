@@ -3,11 +3,7 @@ import { hashStr, mulberry32 } from './projection.js';
 import { distToSegment } from './roads.js';
 
 function signedAreaXZ(pts) { let a = 0; for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p[0]*q[1]-q[0]*p[1]; } return a * 0.5; }
-function pointInPoly(x, z, pts) {
-  let ins = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const xi=pts[i][0], zi=pts[i][1], xj=pts[j][0], zj=pts[j][1]; if (((zi>z)!==(zj>z)) && (x<(xj-xi)*(z-zi)/((zj-zi)||1e-9)+xi)) ins=!ins; }
-  return ins;
-}
+function pointInPoly(x, z, pts) { let ins = false; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const xi=pts[i][0], zi=pts[i][1], xj=pts[j][0], zj=pts[j][1]; if (((zi>z)!==(zj>z)) && (x<(xj-xi)*(z-zi)/((zj-zi)||1e-9)+xi)) ins=!ins; } return ins; }
 function aabbOf(pts) { let minX=Infinity,maxX=-Infinity,minZ=Infinity,maxZ=-Infinity; for (const [x,z] of pts){if(x<minX)minX=x;if(x>maxX)maxX=x;if(z<minZ)minZ=z;if(z>maxZ)maxZ=z;} return{minX,maxX,minZ,maxZ,w:maxX-minX,d:maxZ-minZ}; }
 function aabbOverlapRatio(a, b) { const ox=Math.max(0,Math.min(a.maxX,b.maxX)-Math.max(a.minX,b.minX)), oz=Math.max(0,Math.min(a.maxZ,b.maxZ)-Math.max(a.minZ,b.minZ)); return (ox*oz)/Math.max(1,Math.min(a.w*a.d,b.w*b.d)); }
 function computeOBB(pts) {
@@ -91,7 +87,7 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
     }
   }
 
-  const wPos=[],wNor=[],wCol=[],wUv=[],wTan=[],wStyle=[],wLocH=[];
+  const wPos=[],wNor=[],wCol=[],wUv=[],wTan=[],wStyle=[],wLocH=[],wBldgIdx=[];
   const rPos=[],rNor=[],rCol=[],rUv=[], dPos=[],dNor=[],dCol=[];
   const aPos=[],aNor=[],aCol=[],aUv=[], padGeos=[], aoSkirts=[], spillGeos=[], meta=[];
   const wallPal=[0xefe6d8,0xe4d3be,0xd9bfaa,0xcfd7de,0xe6d4be,0xdcb89d];
@@ -99,6 +95,7 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
   const awnPal=[0xc2483a,0x26747e,0xd49638,0x354d73];
 
   for (const b of cleanList) {
+    const bIdx = meta.length;
     const rnd = mulberry32(hashStr(String(b.id)));
     const pts=b.pts, h=b.h, area=b.area, obb=b.obb||computeOBB(pts);
     let minY=Infinity, maxY=-Infinity;
@@ -123,7 +120,7 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
       const p0=[a[0],baseY,a[1]], p1=[c[0],baseY,c[1]], p2=[c[0],topY,c[1]], p3=[a[0],topY,a[1]];
       const verts=[p0,p1,p2,p0,p2,p3], uvs=[[u0,v0],[u1,v0],[u1,v1],[u0,v0],[u1,v1],[u0,v1]];
       const locHs=[baseY-maxY,baseY-maxY,h,baseY-maxY,h,h], aos=[0.72,0.72,1,0.72,1,1];
-      for(let k=0;k<6;k++){ wPos.push(verts[k][0],verts[k][1],verts[k][2]); wNor.push(nx,0,nz); wCol.push(wt.r*aos[k],wt.g*aos[k],wt.b*aos[k]); wUv.push(uvs[k][0],uvs[k][1]); wTan.push(tx,0,tz); wStyle.push(styleId); wLocH.push(locHs[k]); }
+      for(let k=0;k<6;k++){ wPos.push(verts[k][0],verts[k][1],verts[k][2]); wNor.push(nx,0,nz); wCol.push(wt.r*aos[k],wt.g*aos[k],wt.b*aos[k]); wUv.push(uvs[k][0],uvs[k][1]); wTan.push(tx,0,tz); wStyle.push(styleId); wLocH.push(locHs[k]); wBldgIdx.push(bIdx); }
 
       if (i % 2 === 0 && h < 45) pushBox(dPos,dNor,dCol, a[0]+nx*0.07, maxY+h*0.5, a[1]+nz*0.07, 0.10, h, 0.10, angY, 0.25,0.27,0.30);
 
@@ -133,10 +130,8 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
 
       if (nearRoad && len >= 5.5 && i < 2) {
         pushBox(dPos,dNor,dCol, mx+nx*0.36, maxY+0.12, mz+nz*0.36, Math.min(2.6,actualBayW*0.72), 0.24, 0.72, angY, 0.62,0.60,0.56);
-        const sg=new THREE.PlaneGeometry(Math.min(len*0.7,9), 3.4); sg.rotateX(-Math.PI/2); sg.rotateY(angY);
-        sg.translate(mx+nx*1.65, maxY+0.30, mz+nz*1.65); spillGeos.push(sg.toNonIndexed());
+        const sg=new THREE.PlaneGeometry(Math.min(len*0.7,9), 3.4); sg.rotateX(-Math.PI/2); sg.rotateY(angY); sg.translate(mx+nx*1.65, maxY+0.30, mz+nz*1.65); spillGeos.push(sg.toNonIndexed());
       }
-
       if (nearRoad && len >= 5.5 && len <= 40 && h >= 5.5 && rnd() > 0.38) {
         const awW=Math.min(len*0.68,10.5), ac=new THREE.Color(awnPal[Math.floor(rnd()*awnPal.length)]);
         const ag=new THREE.BoxGeometry(awW,0.13,1.15); ag.rotateX(0.35); ag.rotateY(angY); ag.translate(mx+nx*0.52,maxY+3.65,mz+nz*0.52);
@@ -146,18 +141,13 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
         ag.dispose(); ni.dispose();
         for(const side of [-awW*0.38, awW*0.38]) pushBox(dPos,dNor,dCol, mx+tx*side+nx*0.32, maxY+3.35, mz+tz*side+nz*0.32, 0.08,0.58,0.08, angY, 0.20,0.21,0.24);
       }
-
       if (!isOffice && len >= 6.0 && h >= 6.8 && rnd() > 0.42) {
         const floors = Math.min(4, Math.floor(h / flH));
-        for (let bIdx = 0; bIdx < bays; bIdx++) {
-          const distAlong = (bIdx + 0.5) * actualBayW;
-          const bx = a[0] + tx * distAlong, bz = a[1] + tz * distAlong;
+        for (let bIdxW = 0; bIdxW < bays; bIdxW++) {
+          const distAlong = (bIdxW + 0.5) * actualBayW, bx = a[0] + tx * distAlong, bz = a[1] + tz * distAlong;
           for (let f = 1; f < floors; f++) {
-            if (isRes && rnd() > 0.62) {
-              pushBox(dPos,dNor,dCol, bx+nx*0.20, maxY+f*flH+0.78, bz+nz*0.20, Math.min(2.3, actualBayW*0.62), 0.78, 0.36, angY, 0.28,0.29,0.32);
-            } else if (rnd() > 0.72) {
-              pushBox(dPos,dNor,dCol, bx+nx*0.16, maxY+f*flH+0.36, bz+nz*0.16, 0.68, 0.44, 0.28, angY, 0.80,0.81,0.79);
-            }
+            if (isRes && rnd() > 0.62) pushBox(dPos,dNor,dCol, bx+nx*0.20, maxY+f*flH+0.78, bz+nz*0.20, Math.min(2.3, actualBayW*0.62), 0.78, 0.36, angY, 0.28,0.29,0.32);
+            else if (rnd() > 0.72) pushBox(dPos,dNor,dCol, bx+nx*0.16, maxY+f*flH+0.36, bz+nz*0.16, 0.68, 0.44, 0.28, angY, 0.80,0.81,0.79);
           }
         }
       }
@@ -177,8 +167,7 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
         const ec=isHip?[rc.r,rc.g,rc.b]:[wt.r*0.90,wt.g*0.90,wt.b*0.90];
         pushTriOut(rPos,rNor,rCol,c3,c0,r0,ec[0],ec[1],ec[2],rUv,isHip?[-obb.ax,0.7,-obb.az]:[-obb.ax,0,-obb.az]);
         pushTriOut(rPos,rNor,rCol,c1,c2,r1,ec[0],ec[1],ec[2],rUv,isHip?[obb.ax,0.7,obb.az]:[obb.ax,0,obb.az]);
-        const edges=[[c0,c1,-obb.bx,-obb.bz],[c1,c2,obb.ax,obb.az],[c2,c3,obb.bx,obb.bz],[c3,c0,-obb.ax,-obb.az]];
-        for (const [e0,e1,enx,enz] of edges) {
+        for (const [e0,e1,enx,enz] of [[c0,c1,-obb.bx,-obb.bz],[c1,c2,obb.ax,obb.az],[c2,c3,obb.bx,obb.bz],[c3,c0,-obb.ax,-obb.az]]) {
           pushTriOut(dPos,dNor,dCol,e0,e1,[e1[0],topY-0.24,e1[2]],0.28,0.25,0.22,null,[enx,0,enz]);
           pushTriOut(dPos,dNor,dCol,e0,[e1[0],topY-0.24,e1[2]],[e0[0],topY-0.24,e0[2]],0.28,0.25,0.22,null,[enx,0,enz]);
         }
@@ -225,7 +214,7 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
   }
 
   const wallGeo=new THREE.BufferGeometry();
-  wallGeo.setAttribute('position',new THREE.Float32BufferAttribute(wPos,3));wallGeo.setAttribute('normal',new THREE.Float32BufferAttribute(wNor,3));wallGeo.setAttribute('color',new THREE.Float32BufferAttribute(wCol,3));wallGeo.setAttribute('uv',new THREE.Float32BufferAttribute(wUv,2));wallGeo.setAttribute('aTangent',new THREE.Float32BufferAttribute(wTan,3));wallGeo.setAttribute('aStyle',new THREE.Float32BufferAttribute(wStyle,1));wallGeo.setAttribute('aLocalH',new THREE.Float32BufferAttribute(wLocH,1));
+  wallGeo.setAttribute('position',new THREE.Float32BufferAttribute(wPos,3));wallGeo.setAttribute('normal',new THREE.Float32BufferAttribute(wNor,3));wallGeo.setAttribute('color',new THREE.Float32BufferAttribute(wCol,3));wallGeo.setAttribute('uv',new THREE.Float32BufferAttribute(wUv,2));wallGeo.setAttribute('aTangent',new THREE.Float32BufferAttribute(wTan,3));wallGeo.setAttribute('aStyle',new THREE.Float32BufferAttribute(wStyle,1));wallGeo.setAttribute('aLocalH',new THREE.Float32BufferAttribute(wLocH,1));wallGeo.setAttribute('aBldgIdx',new THREE.Float32BufferAttribute(wBldgIdx,1));
   const roofGeo=new THREE.BufferGeometry(); roofGeo.setAttribute('position',new THREE.Float32BufferAttribute(rPos,3));roofGeo.setAttribute('normal',new THREE.Float32BufferAttribute(rNor,3));roofGeo.setAttribute('color',new THREE.Float32BufferAttribute(rCol,3));roofGeo.setAttribute('uv',new THREE.Float32BufferAttribute(rUv,2));
   const detailGeo=new THREE.BufferGeometry(); detailGeo.setAttribute('position',new THREE.Float32BufferAttribute(dPos,3));detailGeo.setAttribute('normal',new THREE.Float32BufferAttribute(dNor,3));detailGeo.setAttribute('color',new THREE.Float32BufferAttribute(dCol,3));
   const awningGeo=new THREE.BufferGeometry(); awningGeo.setAttribute('position',new THREE.Float32BufferAttribute(aPos,3));awningGeo.setAttribute('normal',new THREE.Float32BufferAttribute(aNor,3));awningGeo.setAttribute('color',new THREE.Float32BufferAttribute(aCol,3));awningGeo.setAttribute('uv',new THREE.Float32BufferAttribute(aUv,2));
