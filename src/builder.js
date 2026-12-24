@@ -6,6 +6,8 @@ import { buildStreetLife } from './life.js';
 import { createInteriorWallMaterial, createAsphaltMaterial, createWaterMaterial, createFoliageMaterial, makePalmFrondTex, makeLeafClusterTex, makeRoadTexV2, makeSidewalkTex, makeGraniteTex, makeStripedAwningTex, makeRoofTex } from './shaders.js';
 import { buildArchitecture } from './architecture.js';
 import { WorldCore } from './core/world.js';
+import { SpatialField } from './core/spatialField.js';
+import { GenomeStore } from './core/genome.js';
 
 function mergeGeos(list, withUV = false) {
   const valid = list.filter(g => g?.attributes?.position?.count > 0);
@@ -81,10 +83,22 @@ function makeBroadCanopyGeo() {
   for(const[x,y,z,w,h,rx,ry]of cfg){const g=new THREE.PlaneGeometry(w,h);g.rotateX(rx);g.rotateY(ry);g.translate(x,y,z);parts.push(g.toNonIndexed());}return mergeGeos(parts,true);
 }
 
+const HEAT_MODES = ['off', 'prof', 'spine', 'svf', 'trap', 'retail'];
+const HEAT_LABELS = { off: 'Off', prof: 'Prof', spine: 'Spine', svf: 'SVF', trap: 'Trap', retail: 'Shop' };
+
 export class CityEngine3D {
   constructor(canvas, onStats) {
     this.canvas = canvas; this.onStats = onStats;
     this.world = new WorldCore({ lat: 6.4297, lon: 3.4255, timeOfDay: 16.85, season: 'dry' });
+    this.field = null;
+    this.genomes = new GenomeStore();
+    this.heatModeIdx = 0;
+    this.heatCanvas = document.createElement('canvas'); this.heatCanvas.width = this.heatCanvas.height = 64;
+    this.heatTex = new THREE.CanvasTexture(this.heatCanvas);
+    this.heatTex.colorSpace = THREE.SRGBColorSpace;
+    this.heatTex.magFilter = THREE.LinearFilter;
+    this.heatMesh = null;
+    this.selectedGenomeId = null;
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35));
@@ -112,6 +126,7 @@ export class CityEngine3D {
 
     const wu = this.world.u, po = (f, u) => ({ polygonOffset: true, polygonOffsetFactor: f, polygonOffsetUnits: u });
     this.tMat = new THREE.MeshLambertMaterial({ map: this.groundTex, vertexColors: true });
+    this.heatMat = new THREE.MeshBasicMaterial({ map: this.heatTex, transparent: true, opacity: 0.72, depthWrite: false, ...po(-8, -16) });
     this.overlayMat = new THREE.MeshLambertMaterial({ vertexColors: true, ...po(1, 2) });
     this.aoSkirtMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.20, depthWrite: false, ...po(-1, -2) });
     this.spillMat = new THREE.MeshBasicMaterial({ color: 0xffd180, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, ...po(-3, -6) });
@@ -160,11 +175,32 @@ export class CityEngine3D {
     this.infillOn=true; this.lastSnap=null; this.walkMode=false; this.walkStart={x:0,y:2,z:40,ang:0}; this.walkMove=0;
     this.buildingMeta=[]; this.pickMeshes=[]; this.summaryText='No snapshot loaded'; this._ctxLost=false;
 
-    const pb=document.querySelector('.topbar .badge'); if(pb) pb.textContent='G1 · CORE';
+    const pb=document.querySelector('.topbar .badge'); if(pb) pb.textContent='G2 · BRAIN';
     WorldCore.attachContextGuard(canvas, () => { this._ctxLost=true; }, () => { this._ctxLost=false; if(this.lastSnap) this.buildCity(this.lastSnap); });
     this.injectUI(); this.bindInspector(); this.syncThreeFromWorld();
     this.clock=new THREE.Clock(); this.frames=0; this.timer=0; this.smoothMs=16.6;
     window.addEventListener('resize', () => this.resize()); this.resize(); this.loop();
+  }
+
+  refreshHeatmap() {
+    const mode = HEAT_MODES[this.heatModeIdx];
+    const hb = document.getElementById('heatBtn'); if (hb) { hb.textContent = `Heat:${HEAT_LABELS[mode]}`; hb.classList.toggle('active', mode !== 'off'); }
+    if (!this.heatMesh) return;
+    if (mode === 'off' || !this.field) { this.heatMesh.visible = false; return; }
+    this.field.paintDebugCanvas(this.heatCanvas, mode);
+    this.heatTex.needsUpdate = true;
+    this.heatMesh.visible = true;
+  }
+
+  showGenomeCard(dna, meta) {
+    const card = document.getElementById('genomeCard'); if (!card || !dna) return;
+    this.selectedGenomeId = dna.id;
+    const flags = [dna.hasTank?'Tank':'', dna.hasRebar?'Rebar':'', dna.hasGrilles?'Grille':'', dna.hasDish?'Dish':''].filter(Boolean).join('·') || 'Minimal';
+    document.getElementById('gHead').textContent = `${dna.id} · ${meta.h.toFixed(1)}m · ${Math.round(meta.area)}m² · ${dna.finish}/${dna.roofType}`;
+    document.getElementById('gMeta').textContent = `Prof ${dna.prof} · SVF ${dna.svf} · Spine ${dna.syn} · Trap ${dna.trap} · ${flags}`;
+    document.getElementById('gProf').value = dna.prof;
+    document.getElementById('gAge').value = dna.age;
+    card.style.display = 'flex';
   }
 
   injectUI() {
@@ -178,7 +214,6 @@ export class CityEngine3D {
     const walkBtn = mk('walkBtn','Walk', b=>this.toggleWalk(b));
     tools.insertBefore(envBtn, tools.firstChild); tools.insertBefore(infillBtn, tools.firstChild); tools.insertBefore(biomeBtn, tools.firstChild); tools.appendChild(walkBtn);
 
-    // Compact WorldCore Env Drawer (leaves >68% screen clear on Tecno Pop 7!)
     const dr = document.createElement('div'); dr.id = 'envDrawer';
     dr.style.cssText = 'position:fixed;left:8px;right:8px;bottom:56px;max-width:440px;margin:0 auto;z-index:16;display:none;flex-direction:column;gap:6px;background:rgba(11,15,23,0.94);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.16);border-radius:12px;padding:9px 11px;font-family:monospace;font-size:10px;color:#e6edf5;';
     dr.innerHTML = `
@@ -188,32 +223,53 @@ export class CityEngine3D {
           <button class="tool-btn" data-sn="dry" style="padding:3px 7px;font-size:9.5px">Dry</button>
           <button class="tool-btn" data-sn="harmattan" style="padding:3px 7px;font-size:9.5px">Harm</button>
           <button class="tool-btn" data-sn="rainy" style="padding:3px 7px;font-size:9.5px">Rain</button>
+          <button class="tool-btn" id="heatBtn" style="padding:3px 7px;font-size:9.5px">Heat:Off</button>
           <button class="tool-btn" id="envPlayBtn" style="padding:3px 7px;font-size:9.5px">▶</button>
         </div>
       </div>
       <label style="display:flex;align-items:center;gap:6px;">TOD <input id="envTod" type="range" min="0" max="24" step="0.05" value="16.85" style="flex:1"></label>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-        <label style="display:flex;align-items:center;gap:4px;">Rain <input id="envRain" type="range" min="0" max="1" step="0.02" value="0" style="flex:1"></label>
-        <label style="display:flex;align-items:center;gap:4px;">Wind <input id="envWind" type="range" min="0" max="2.5" step="0.05" value="1" style="flex:1"></label>
+      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+        <label style="display:flex;align-items:center;gap:3px;">Rain <input id="envRain" type="range" min="0" max="1" step="0.02" value="0" style="width:100%"></label>
+        <label style="display:flex;align-items:center;gap:3px;">Wind <input id="envWind" type="range" min="0" max="2.5" step="0.05" value="1" style="width:100%"></label>
+        <label style="display:flex;align-items:center;gap:3px;">Prof <input id="envProf" type="range" min="-0.5" max="0.5" step="0.05" value="0" style="width:100%"></label>
       </div>`;
     document.getElementById('view3D')?.appendChild(dr);
     const snBtns = dr.querySelectorAll('[data-sn]');
     const syncSn = () => snBtns.forEach(x => x.classList.toggle('active', x.dataset.sn === this.world.state.season));
     syncSn();
     snBtns.forEach(b => b.addEventListener('click', () => { const sn = b.dataset.sn; this.world.applyPatch({ season: sn, rain: sn==='rainy'?0.65:0 }); document.getElementById('envRain').value = this.world.state.rain; syncSn(); }));
+    document.getElementById('heatBtn').addEventListener('click', () => { this.heatModeIdx = (this.heatModeIdx + 1) % HEAT_MODES.length; this.refreshHeatmap(); });
     document.getElementById('envTod').addEventListener('input', e => this.world.applyPatch({ timeOfDay: parseFloat(e.target.value) }));
     document.getElementById('envRain').addEventListener('input', e => this.world.applyPatch({ rain: parseFloat(e.target.value) }));
     document.getElementById('envWind').addEventListener('input', e => this.world.applyPatch({ windScale: parseFloat(e.target.value) }));
+    document.getElementById('envProf').addEventListener('input', e => { if (this.field) { this.field.profBias = parseFloat(e.target.value); if (HEAT_MODES[this.heatModeIdx] === 'prof') this.refreshHeatmap(); } });
     document.getElementById('envPlayBtn').addEventListener('click', e => { const on = this.world.state.timeSpeed === 0; this.world.applyPatch({ timeSpeed: on ? 600 : 0 }); e.target.textContent = on ? '⏸' : '▶'; e.target.classList.toggle('active', on); });
+
+    // Live Editable 24-Byte Genome Card (opens when tapping any building!)
+    const gc = document.createElement('div'); gc.id = 'genomeCard';
+    gc.style.cssText = 'position:fixed;top:104px;left:8px;right:8px;max-width:420px;margin:0 auto;z-index:17;display:none;flex-direction:column;gap:4px;background:rgba(10,14,22,0.95);border:1px solid #67e8f9;border-radius:10px;padding:7px 10px;font-family:monospace;font-size:9.5px;color:#e6fbff;';
+    gc.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;"><b id="gHead">Building DNA</b><button id="gClose" style="background:none;border:none;color:#9aa5b5;font-size:13px;padding:0 4px;">✕</button></div>
+      <div id="gMeta" style="color:#a8c5d4;">--</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <label style="display:flex;align-items:center;gap:4px;">Prof <input id="gProf" type="range" min="0" max="1" step="0.02" style="width:100%"></label>
+        <label style="display:flex;align-items:center;gap:4px;">Age <input id="gAge" type="range" min="0" max="1" step="0.02" style="width:100%"></label>
+      </div>`;
+    document.getElementById('view3D')?.appendChild(gc);
+    document.getElementById('gClose').addEventListener('click', () => { gc.style.display = 'none'; });
+    const updG = () => {
+      if (!this.selectedGenomeId) return;
+      const pv = Number(document.getElementById('gProf').value), av = Number(document.getElementById('gAge').value);
+      const eff = this.genomes.setOverride(this.selectedGenomeId, { prof: pv, age: av });
+      if (eff) document.getElementById('gMeta').textContent = `Prof ${eff.prof} · Age ${eff.age} · SVF ${eff.svf} · Spine ${eff.syn} · Trap ${eff.trap} (edited)`;
+    };
+    document.getElementById('gProf').addEventListener('input', updG);
+    document.getElementById('gAge').addEventListener('input', updG);
 
     const pad = document.createElement('div'); pad.id = 'walkPad';
     pad.style.cssText = 'position:fixed;bottom:62px;left:50%;transform:translateX(-50%);display:none;gap:10px;z-index:12;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;';
     const mkW = (txt, dir) => { const b=document.createElement('button'); b.textContent=txt; b.style.cssText='background:rgba(13,17,25,0.92);border:1px solid rgba(229,165,103,0.65);color:#ffe2be;font-weight:700;font-size:12px;padding:9px 20px;border-radius:999px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;'; b.addEventListener('contextmenu',e=>e.preventDefault()); b.addEventListener('pointerdown',e=>{e.preventDefault();this.walkMove=dir;}); ['pointerup','pointerleave','pointercancel'].forEach(ev=>b.addEventListener(ev,()=>{this.walkMove=0;})); return b; };
     pad.append(mkW('▲ Fwd',1), mkW('▼ Back',-1)); document.getElementById('view3D')?.appendChild(pad);
-
-    const pill=document.createElement('div'); pill.id='inspectPill';
-    pill.style.cssText='position:fixed;top:110px;left:50%;transform:translateX(-50%);z-index:15;display:none;background:rgba(11,14,20,0.94);border:1px solid #67e8f9;color:#e6fbff;font-family:monospace;font-size:10.5px;padding:6px 12px;border-radius:999px;pointer-events:none;white-space:nowrap;';
-    document.getElementById('view3D')?.appendChild(pill);
   }
 
   bindInspector() {
@@ -223,7 +279,11 @@ export class CityEngine3D {
       if(Math.hypot(e.clientX-dxy.x,e.clientY-dxy.y)>7||!this.buildingMeta.length)return;
       const r=this.canvas.getBoundingClientRect(); ptr.x=((e.clientX-r.left)/r.width)*2-1; ptr.y=-((e.clientY-r.top)/r.height)*2+1;
       rc.setFromCamera(ptr,this.camera); const hits=rc.intersectObjects(this.pickMeshes,false);
-      if(hits.length){const pt=hits[0].point;let best=null,bd=40;for(const bm of this.buildingMeta){const d=Math.hypot(pt.x-bm.cx,pt.z-bm.cz);if(d<bd){bd=d;best=bm;}}if(best){const pill=document.getElementById('inspectPill');if(pill){pill.textContent=`${best.src} · ${best.type} · ${best.h.toFixed(1)}m · ${Math.round(best.area)}m²`;pill.style.display='block';clearTimeout(this._pt);this._pt=setTimeout(()=>{pill.style.display='none';},3500);}}}
+      if(hits.length){
+        const pt=hits[0].point; let best=null, bd=40;
+        for(const bm of this.buildingMeta){const d=Math.hypot(pt.x-bm.cx,pt.z-bm.cz);if(d<bd){bd=d;best=bm;}}
+        if(best) this.showGenomeCard(this.genomes.getEffective(best.src), best);
+      }
     });
   }
 
@@ -246,7 +306,7 @@ export class CityEngine3D {
     const tEl=document.getElementById('envTod'); if(tEl) tEl.value=preset; return this.moods[idx%3];
   }
   syncThreeFromWorld() {
-    const a=this.world.atmo, f=this.world.forces, nf=a.nightFactor;
+    const a=this.world.atmo, nf=a.nightFactor;
     this.moodIdx = nf > 0.55 ? 2 : (a.goldenFactor > 0.4 ? 0 : 1);
     this.sun.position.set(a.lightDir[0]*240, a.lightDir[1]*240, a.lightDir[2]*240);
     this.sun.color.setRGB(a.sunCol[0],a.sunCol[1],a.sunCol[2]); this.sun.intensity=a.sunIntensity;
@@ -267,7 +327,7 @@ export class CityEngine3D {
   buildCity(snap) {
     this.lastSnap = snap;
     while (this.root.children.length) { const o=this.root.children.pop(); o.traverse?.(ch=>{ ch.geometry?.dispose?.(); if(ch.isInstancedMesh)ch.dispose(); }); }
-    this.lampPools=null; this.spillMesh=null; this.solarStripMesh=null; this.padMesh=null; this.life=null; this.buildingMeta=[]; this.pickMeshes=[];
+    this.lampPools=null; this.spillMesh=null; this.solarStripMesh=null; this.padMesh=null; this.heatMesh=null; this.life=null; this.buildingMeta=[]; this.pickMeshes=[];
 
     const { terrain, buildings, roads, waters, parks, lots, walls, trees, places, meta } = snap;
     this.world.applyPatch({ lat: meta?.centerLat ?? 6.4297, lon: meta?.centerLon ?? 3.4255 });
@@ -278,6 +338,10 @@ export class CityEngine3D {
     for(let i=0;i<tPos.count;i++){const y=sample(tPos.getX(i),tPos.getZ(i));tPos.setY(i,y);if(y<minT)minT=y;const t=0.86+Math.max(-0.08,Math.min(0.10,y*0.003));tCol[i*3]=t*0.96;tCol[i*3+1]=t*0.92;tCol[i*3+2]=t*0.86;}
     tGeo.setAttribute('color',new THREE.BufferAttribute(tCol,3)); tGeo.computeVertexNormals();
     this.horizonDisc.position.y=minT-0.65; this.root.add(new THREE.Mesh(tGeo,this.tMat));
+
+    // Draped 3D heatmap plane matching terrain elevation cleanly!
+    const hGeo = tGeo.clone(); hGeo.translate(0, 0.72, 0);
+    this.heatMesh = new THREE.Mesh(hGeo, this.heatMat); this.heatMesh.visible = false; this.root.add(this.heatMesh);
 
     const flatPoly=(items,yOff,hex,withUV=false,maxSlope=999,constYFn=null)=>{
       const list=[], c=new THREE.Color(hex);
@@ -321,7 +385,6 @@ export class CityEngine3D {
             if(Math.abs(sx)<half-4&&Math.abs(sz)<half-4){
               if(acc>=26&&lampSpots.length<75){acc=0;lampSpots.push([sx,sz,ang]);}
               if(tAcc>=26&&autoTrees.length<210){tAcc=0;autoTrees.push([sx+nx*1.4,sz+nz*1.4]);}
-              // FIX #3: filter benches/umbrellas cleanly away from ALL curved road lanes!
               const px=a[0]+dx*0.5-nx*(r.width*0.5+2.05), pz=a[1]+dz*0.5-nz*(r.width*0.5+2.05);
               if(pAcc>=24&&propSpots.length<80&&!roadSegs.some(sg=>distToSegment(px,pz,sg.a,sg.b)<sg.w*0.5+1.05)){pAcc=0;propSpots.push([px,pz,ang]);}
               if(uAcc>=34&&poleSpots.length<60&&r.width<=8.8){uAcc=0;poleSpots.push([a[0]+dx*0.5-nx*(r.width*0.5+1.35),a[1]+dz*0.5-nz*(r.width*0.5+1.35),ang,r.id]);}
@@ -355,6 +418,16 @@ export class CityEngine3D {
 
     const arch=buildArchitecture({buildings,parks,waters,lots,places,roadSegs,sample,half,sizeM,centerLat:meta?.centerLat||0,centerLon:meta?.centerLon||0,infillOn:this.infillOn});
     this.buildingMeta=arch.meta; autoTrees.push(...arch.extraTrees);
+
+    // G2 BRAIN: Bake 64x64 SpatialField (<8ms) & synthesize 24-byte deterministic Genome DNA!
+    const t0 = performance.now();
+    this.field = new SpatialField(sizeM).bake({ buildings, roads, parks, waters, places, sample, windX: this.world.forces.windX, windZ: this.world.forces.windZ });
+    this.field.profBias = parseFloat(document.getElementById('envProf')?.value || '0') || 0;
+    this.genomes.clear();
+    for (const bm of arch.meta) this.genomes.registerBuilding(bm, this.field);
+    const bakeMs = (performance.now() - t0).toFixed(1);
+    this.refreshHeatmap();
+
     walkCandidates.sort((a,b)=>b.len-a.len);
     const safeSpot=walkCandidates.find(c=>!arch.acceptedBoxes.some(ab=>c.x>=ab.bb.minX-2&&c.x<=ab.bb.maxX+2&&c.z>=ab.bb.minZ-2&&c.z<=ab.bb.maxZ+2));
     if(safeSpot) this.walkStart={x:safeSpot.x,y:safeSpot.y+0.35,z:safeSpot.z,ang:safeSpot.ang};
@@ -391,8 +464,7 @@ export class CityEngine3D {
     this.life=buildStreetLife({paths:trafficPaths,signalNodes,poleSpots,propSpots,sample,half,isTropical,mats:this.lifeMats});
     this.root.add(this.life.group);
     this.applyBiomeLook(); this.syncThreeFromWorld();
-    const trk=meta?.pmStatus?.trans?.startsWith('ok:')?` · ${meta.pmStatus.trans}`:'';
-    this.summaryText=`${arch.count} bldgs · OVT:${meta?.ovtAdded||0} POI:${arch.signGeos.length}${trk}`;
+    this.summaryText=`${arch.count} bldgs · OVT:${meta?.ovtAdded||0} POI:${arch.signGeos.length} · AI:${bakeMs}ms`;
     this.resetCamera();
   }
 
