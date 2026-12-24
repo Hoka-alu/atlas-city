@@ -152,8 +152,8 @@ export class SpatialField {
       );
 
       // Building footprint mask & wall distance
-      const mLoX = this._toGrid(loX - 10), mHiX = this._toGrid(hiX + 10);
-      const mLoZ = this._toGrid(loZ - 10), mHiZ = this._toGrid(hiZ + 10);
+      const mLoX = this._toGrid(loX - 2), mHiX = this._toGrid(hiX + 2);
+      const mLoZ = this._toGrid(loZ - 2), mHiZ = this._toGrid(hiZ + 2);
       for (let gz = mLoZ; gz <= mHiZ; gz++) {
         const z = this._wz(gz);
         for (let gx = mLoX; gx <= mHiX; gx++) {
