@@ -7,192 +7,153 @@ const OVERPASS_ENDPOINTS = [
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
 ];
 
-function medianOf(arr) { const s = arr.slice().sort((a, b) => a - b); return s[s.length >> 1]; }
-
 async function fetchTerrariumGrid(bbox, proj, sizeM, gridRes = 28, onStatus) {
   const zoom = sizeM <= 450 ? 15 : 14;
   const nw = lonLatToTile(bbox.north, bbox.west, zoom), se = lonLatToTile(bbox.south, bbox.east, zoom);
   const x0 = Math.floor(nw.x), x1 = Math.floor(se.x), y0 = Math.floor(nw.y), y1 = Math.floor(se.y);
   const tiles = new Map();
-  const loadTile = (tx, ty) => new Promise(resolve => {
+  const loadTile = (tx, ty) => new Promise(res => {
     const img = new Image(); img.crossOrigin = 'anonymous';
-    img.onload = () => { const c = document.createElement('canvas'); c.width = c.height = 256; const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0); tiles.set(`${tx},${ty}`, ctx.getImageData(0, 0, 256, 256).data); resolve(true); };
-    img.onerror = () => resolve(false);
+    img.onload = () => { const c = document.createElement('canvas'); c.width = c.height = 256; const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0); tiles.set(`${tx},${ty}`, ctx.getImageData(0, 0, 256, 256).data); res(true); };
+    img.onerror = () => res(false);
     img.src = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${zoom}/${tx}/${ty}.png`;
   });
-  onStatus?.(`Fetching elevation (z${zoom})…`);
+  onStatus?.(`Fetching elevation tiles (z${zoom})…`);
   const jobs = []; for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) jobs.push(loadTile(tx, ty));
   await Promise.all(jobs);
 
-  const dec = (d, px, py) => { const x = Math.min(255, Math.max(0, px)), y = Math.min(255, Math.max(0, py)), i = (y * 256 + x) * 4; return (d[i] * 256 + d[i + 1] + d[i + 2] / 256) - 32768; };
   const sampleRaw = (lat, lon) => {
-    const t = lonLatToTile(lat, lon, zoom), tx = Math.floor(t.x), ty = Math.floor(t.y), data = tiles.get(`${tx},${ty}`); if (!data) return 0;
-    const px = Math.floor((t.x - tx) * 256), py = Math.floor((t.y - ty) * 256), vals = [];
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) vals.push(dec(data, px + dx, py + dy));
-    return medianOf(vals);
+    const t = lonLatToTile(lat, lon, zoom), tx = Math.floor(t.x), ty = Math.floor(t.y), d = tiles.get(`${tx},${ty}`);
+    if (!d) return 0;
+    const px = Math.min(255, Math.max(0, Math.floor((t.x - tx) * 256))), py = Math.min(255, Math.max(0, Math.floor((t.y - ty) * 256))), i = (py * 256 + px) * 4;
+    return (d[i] * 256 + d[i + 1] + d[i + 2] / 256) - 32768;
   };
-
-  const rawGrid = [];
+  const baseElev = sampleRaw(proj.centerLat, proj.centerLon), heights = [];
   for (let gz = 0; gz < gridRes; gz++) {
     const lat = bbox.north + (bbox.south - bbox.north) * (gz / (gridRes - 1));
-    for (let gx = 0; gx < gridRes; gx++) { const h = sampleRaw(lat, bbox.west + (bbox.east - bbox.west) * (gx / (gridRes - 1))); rawGrid.push(Number.isFinite(h) ? h : 0); }
-  }
-  for (let pass = 0; pass < 2; pass++) {
-    const cp = rawGrid.slice();
-    for (let gz = 0; gz < gridRes; gz++) for (let gx = 0; gx < gridRes; gx++) {
-      const idx = gz * gridRes + gx, nb = [];
-      for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) { if (!dx && !dz) continue; const nx = gx + dx, nz = gz + dz; if (nx >= 0 && nx < gridRes && nz >= 0 && nz < gridRes) nb.push(cp[nz * gridRes + nx]); }
-      const med = medianOf(nb); if (Math.abs(cp[idx] - med) > 15) rawGrid[idx] = med;
+    for (let gx = 0; gx < gridRes; gx++) {
+      const lon = bbox.west + (bbox.east - bbox.west) * (gx / (gridRes - 1));
+      const h = sampleRaw(lat, lon) - baseElev;
+      heights.push(Number.isFinite(h) ? Number(h.toFixed(2)) : 0);
     }
   }
-  const baseElev = medianOf(rawGrid);
-  return { gridRes, sizeM, baseElev: Number(baseElev.toFixed(2)), heights: rawGrid.map(h => Number(Math.max(-60, Math.min(120, h - baseElev)).toFixed(2))) };
+  return { gridRes, sizeM, baseElev: Number(baseElev.toFixed(2)), heights };
 }
 
-function parseMeters(v) { if (!v) return null; const m = String(v).match(/-?\d+(\.\d+)?/); return m ? parseFloat(m[0]) : null; }
-function cleanRing(pts, close = true) {
-  const out = []; for (const p of pts) if (!out.length || Math.hypot(p[0] - out[out.length - 1][0], p[1] - out[out.length - 1][1]) >= 0.3) out.push(p);
-  if (close && out.length > 2) { const f = out[0], l = out[out.length - 1]; if (Math.hypot(f[0] - l[0], f[1] - l[1]) < 0.3) out.pop(); }
-  return out;
-}
-function polygonArea(pts) { let a = 0; for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p[0] * q[1] - q[0] * p[1]; } return Math.abs(a) * 0.5; }
-function centroidOf(pts) { let x = 0, z = 0; for (const p of pts) { x += p[0]; z += p[1]; } return [x / pts.length, z / pts.length]; }
+const parseMeters = v => { if (!v) return null; const m = String(v).match(/-?\d+(\.\d+)?/); return m ? parseFloat(m[0]) : null; };
+const polyArea = pts => { let a = 0; for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; a += p[0] * q[1] - q[0] * p[1]; } return Math.abs(a) * 0.5; };
+const centroid = pts => { let x = 0, z = 0; for (const p of pts) { x += p[0]; z += p[1]; } return [x / pts.length, z / pts.length]; };
 
 function inferHeight(tags, area, id) {
-  const h = parseMeters(tags.height);
-  if (h && h >= 2.5 && h <= 200) { const tw = /tower|church|cathedral|mosque|minaret/i.test(tags.building || tags.man_made || ''); return { h: (area < 55 && h > 26 && !tw) ? 14 : h, real: true }; }
-  const lvl = parseMeters(tags['building:levels']);
-  if (lvl && lvl >= 1 && lvl <= 65) return { h: lvl * 3.25 + (tags.building === 'commercial' ? 1.2 : 0), real: true };
-  const rnd = mulberry32(hashStr(String(id))), t = tags.building || 'yes';
-  if (/house|residential|bungalow|hut|shed|garage/.test(t)) return { h: 3.8 + rnd() * 4.2, real: false };
-  if (/apartments|hotel/.test(t)) return { h: 14 + rnd() * 20, real: false };
-  if (/office|commercial/.test(t)) return { h: 14 + rnd() * 26, real: false };
-  if (/retail|warehouse|industrial|school|church/.test(t)) return { h: 6.5 + rnd() * 6.5, real: false };
-  if (area > 1200) return { h: 14 + rnd() * 22, real: false };
-  if (area > 450) return { h: 9.5 + rnd() * 14, real: false };
-  return { h: 6.0 + rnd() * 8.5, real: false };
+  const h = parseMeters(tags.height); if (h && h >= 2.5 && h <= 220) return { h, real: true };
+  const lvl = parseMeters(tags['building:levels']); if (lvl && lvl >= 1 && lvl <= 70) return { h: lvl * 3.25 + (tags.building === 'commercial' ? 1.1 : 0), real: true };
+  const rnd = mulberry32(hashStr(String(id))), type = tags.building || 'yes';
+  if (/^(house|residential|bungalow)$/.test(type)) return { h: 4.5 + rnd() * 3.8, real: false };
+  if (/^(apartments|hotel)$/.test(type)) return { h: 14 + rnd() * 18, real: false };
+  if (/^(office|commercial)$/.test(type)) return { h: 16 + rnd() * 26, real: false };
+  if (/^(retail|warehouse|industrial)$/.test(type)) return { h: 6 + rnd() * 5, real: false };
+  if (area > 900) return { h: 14 + rnd() * 20, real: false };
+  if (area > 350) return { h: 9 + rnd() * 13, real: false };
+  return { h: 5.5 + rnd() * 7.2, real: false };
 }
 
-const ROAD_WIDTH = { motorway:14, trunk:12, primary:10.5, secondary:8.6, tertiary:7.2, residential:5.8, unclassified:5.4, service:3.8, living_street:4.5, pedestrian:3.8, footway:2.0, path:1.6, cycleway:2.2, steps:2.4 };
-const ROAD_RANK = { motorway:6, trunk:5, primary:4, secondary:3, tertiary:2, residential:1, unclassified:1, living_street:1, service:0, pedestrian:0, footway:0, path:0, cycleway:0, steps:2 };
+const ROAD_WIDTH = { motorway: 13.5, trunk: 11.5, primary: 9.8, secondary: 8.2, tertiary: 7.0, residential: 5.8, unclassified: 5.4, service: 3.8, living_street: 4.6, pedestrian: 3.6, footway: 2.0, path: 1.6, track: 3.8, cycleway: 2.2, steps: 2.2 };
+const ROAD_RANK  = { motorway: 3, trunk: 3, primary: 3, secondary: 2, tertiary: 2, residential: 1, unclassified: 1, living_street: 1, service: 0, track: 0, path: 0, footway: 0 };
 
-async function fetchOverpass(bbox, sizeM, onStatus) {
+async function fetchOverpass(bbox, onStatus) {
   const bb = `${bbox.south.toFixed(6)},${bbox.west.toFixed(6)},${bbox.north.toFixed(6)},${bbox.east.toFixed(6)}`;
-  const relBlock = sizeM <= 650 ? `relation["building"](${bb});` : '';
-  const query = `[out:json][timeout:35];(
-    way["building"](${bb}); way["building:part"](${bb}); ${relBlock}
-    way["highway"](${bb}); way["barrier"="wall"](${bb}); way["barrier"="fence"](${bb});
-    way["amenity"="parking"](${bb}); way["natural"="water"](${bb});
+  const query = `[out:json][timeout:25];(
+    way["building"](${bb});
+    way["highway"](${bb});
+    way["natural"="water"](${bb});
     way["waterway"~"river|canal|stream|riverbank"](${bb});
-    way["leisure"~"park|garden"](${bb}); node["natural"="tree"](${bb});
+    way["leisure"="park"](${bb});
+    way["amenity"="parking"](${bb});
+    way["barrier"~"wall|fence"](${bb});
+    node["natural"="tree"](${bb});
   );out tags geom;`;
+
   let lastErr;
   for (const url of OVERPASS_ENDPOINTS) {
     try {
       onStatus?.(`Querying OSM (${new URL(url).hostname})…`);
-      const res = await fetch(url, { method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:'data='+encodeURIComponent(query) });
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(query) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const text = await res.text(); if (text.trim().startsWith('<')) throw new Error('Server busy');
-      return JSON.parse(text);
+      const txt = await res.text();
+      if (txt.trim().startsWith('<')) throw new Error('Overpass busy (XML)');
+      return JSON.parse(txt);
     } catch (e) { lastErr = e; }
   }
-  throw new Error(sizeM > 600 ? 'OSM busy — try 400m/600m.' : (lastErr?.message || 'Overpass unavailable'));
+  throw lastErr || new Error('Overpass unavailable');
 }
 
 export async function extractCitySnapshot(lat, lon, sizeM, onStatus) {
   const proj = makeProjection(lat, lon), bbox = proj.bbox(sizeM * 0.5);
   const [terrain, osm, pm] = await Promise.all([
     fetchTerrariumGrid(bbox, proj, sizeM, 28, onStatus),
-    fetchOverpass(bbox, sizeM, onStatus),
+    fetchOverpass(bbox, onStatus),
     fetchPMTilesStack(bbox, proj, sizeM, onStatus)
   ]);
 
   const buildings = [], roads = [], waters = [], parks = [], lots = [], walls = [], trees = [];
-  const centers = []; // [cx, cz, radius, buildingIndex]
   const toPts = geom => geom.map(g => { const p = proj.toLocal(g.lat, g.lon); return [Number(p.x.toFixed(2)), Number(p.z.toFixed(2))]; });
 
   for (const el of osm.elements || []) {
     const tags = el.tags || {};
     if (el.type === 'node' && tags.natural === 'tree') { const p = proj.toLocal(el.lat, el.lon); trees.push([Number(p.x.toFixed(2)), Number(p.z.toFixed(2))]); continue; }
-    if (el.type === 'relation' && tags.building && Array.isArray(el.members)) {
-      for (const m of el.members) {
-        if (m.role === 'outer' && Array.isArray(m.geometry) && m.geometry.length >= 4) {
-          const pts = cleanRing(toPts(m.geometry), true), area = polygonArea(pts);
-          if (pts.length >= 3 && area >= 10) {
-            const [cx, cz] = centroidOf(pts), hi = inferHeight(tags, area, el.id);
-            centers.push([cx, cz, Math.sqrt(area / Math.PI), buildings.length]);
-            buildings.push({ id:`${el.id}_${m.ref}`, pts, height:Number(hi.h.toFixed(2)), hasRealH:hi.real, type:tags.building, roof:tags['roof:shape']||'flat', colorHint:tags['building:colour']||'', source:'osm' });
-          }
-        }
-      }
-      continue;
-    }
     if (el.type !== 'way' || !el.geometry || el.geometry.length < 2) continue;
-    const rawPts = toPts(el.geometry);
-    if (tags.building || tags['building:part']) {
-      const pts = cleanRing(rawPts, true), area = polygonArea(pts);
-      if (pts.length >= 3 && area >= 8) {
-        const [cx, cz] = centroidOf(pts), hi = inferHeight(tags, area, el.id);
-        centers.push([cx, cz, Math.sqrt(area / Math.PI), buildings.length]);
-        buildings.push({ id:el.id, pts, height:Number(hi.h.toFixed(2)), hasRealH:hi.real, type:tags.building||tags['building:part'], roof:tags['roof:shape']||'flat', colorHint:tags['building:colour']||'', source:'osm' });
-      }
+    const pts = toPts(el.geometry);
+    if (tags.building && pts.length >= 4) {
+      const area = polyArea(pts); if (area < 6) continue;
+      const [cx, cz] = centroid(pts), inf = inferHeight(tags, area, el.id);
+      buildings.push({ id: el.id, pts, cx, cz, area, height: Number(inf.h.toFixed(2)), hasRealH: inf.real, type: tags.building, roof: tags['roof:shape'] || 'flat', source: 'osm' });
     } else if (tags.highway) {
-      const cls = tags.highway, pts = cleanRing(rawPts, false); if (pts.length < 2) continue;
-      roads.push({ id:el.id, pts, cls, rank:ROAD_RANK[cls]??1, width:parseMeters(tags.width)||ROAD_WIDTH[cls]||4.8, bridge:tags.bridge==='yes', tunnel:tags.tunnel==='yes', layer:parseInt(tags.layer||'0',10)||0, steps:cls==='steps' });
+      const cls = tags.highway;
+      roads.push({
+        id: el.id, pts, cls,
+        width: parseMeters(tags.width) || ROAD_WIDTH[cls] || 4.8,
+        rank: ROAD_RANK[cls] ?? 0,
+        bridge: tags.bridge === 'yes',
+        tunnel: tags.tunnel === 'yes',
+        layer: parseInt(tags.layer || '0', 10) || 0,
+        steps: cls === 'steps',
+        surface: tags.surface || '',
+        smoothness: tags.smoothness || '',
+        tracktype: tags.tracktype || ''
+      });
+    } else if ((tags.natural === 'water' || tags.waterway) && pts.length >= 3) {
+      waters.push({ id: el.id, pts, closed: tags.natural === 'water' || tags.waterway === 'riverbank' });
+    } else if (tags.leisure === 'park' && pts.length >= 4) {
+      parks.push({ id: el.id, pts });
+    } else if (tags.amenity === 'parking' && pts.length >= 4) {
+      lots.push({ id: el.id, pts });
     } else if (tags.barrier === 'wall' || tags.barrier === 'fence') {
-      const pts = cleanRing(rawPts, false); if (pts.length >= 2) walls.push({ id:el.id, pts, h:tags.barrier==='wall'?2.2:1.7 });
-    } else if (tags.amenity === 'parking' && rawPts.length >= 4) lots.push({ id:el.id, pts:cleanRing(rawPts, true) });
-    else if ((tags.natural === 'water' || tags.waterway) && rawPts.length >= 3) waters.push({ id:el.id, pts:cleanRing(rawPts, tags.natural==='water'||tags.waterway==='riverbank'), closed:tags.natural==='water'||tags.waterway==='riverbank' });
-    else if ((tags.leisure === 'park' || tags.leisure === 'garden') && rawPts.length >= 4) parks.push({ id:el.id, pts:cleanRing(rawPts, true) });
-  }
-
-  // Fuse Overture Buildings + Upgrade missing OSM heights!
-  let ovtAdded = 0, hUpgraded = 0, vidaAdded = 0;
-  for (const ob of pm.buildings) {
-    let matched = -1;
-    for (const [ox, oz, r, idx] of centers) {
-      if (Math.hypot(ob.cx - ox, ob.cz - oz) < Math.max(6.5, r * 0.78)) { matched = idx; break; }
-    }
-    if (matched >= 0) {
-      if (!buildings[matched].hasRealH && ob.hasRealH) {
-        buildings[matched].height = Number(ob.height.toFixed(2));
-        buildings[matched].hasRealH = true; hUpgraded++;
-      }
-      if (!buildings[matched].colorHint && ob.colorHint) buildings[matched].colorHint = ob.colorHint;
-    } else {
-      const hi = ob.hasRealH ? ob.height : inferHeight({ building: ob.type }, ob.area, ob.id).h;
-      centers.push([ob.cx, ob.cz, Math.sqrt(ob.area / Math.PI), buildings.length]);
-      buildings.push({ id:ob.id, pts:ob.pts, height:Number(hi.toFixed(2)), hasRealH:ob.hasRealH, type:ob.type, roof:ob.roof, colorHint:ob.colorHint, source:'ovt' });
-      ovtAdded++;
+      walls.push({ id: el.id, pts, h: tags.barrier === 'wall' ? 2.2 : 1.7 });
     }
   }
 
-  // Fuse VIDA Google+Microsoft AI footprints wherever OSM+Overture left gaps!
-  for (const vb of pm.vida) {
-    const dup = centers.some(([ox, oz, r]) => Math.hypot(vb.cx - ox, vb.cz - oz) < Math.max(7.0, r * 0.85));
-    if (!dup) {
-      const hi = inferHeight({ building: vb.type }, vb.area, vb.id).h;
-      centers.push([vb.cx, vb.cz, Math.sqrt(vb.area / Math.PI), buildings.length]);
-      buildings.push({ id:vb.id, pts:vb.pts, height:Number(hi.toFixed(2)), hasRealH:false, type:vb.type, roof:'flat', colorHint:'', source:'vida' });
-      vidaAdded++;
-    }
+  // Fuse Overture buildings (upgrade missing OSM heights + append non-overlapping footprints!)
+  let ovtAdded = 0;
+  for (const ob of pm.buildings || []) {
+    const match = buildings.find(b => Math.hypot(b.cx - ob.cx, b.cz - ob.cz) < Math.max(6, Math.sqrt(Math.min(b.area, ob.area)) * 0.65));
+    if (match) { if (!match.hasRealH && ob.hasRealH) { match.height = Number(ob.height.toFixed(2)); match.hasRealH = true; } continue; }
+    buildings.push({ id: ob.id, pts: ob.pts, cx: ob.cx, cz: ob.cz, area: ob.area, height: Number((ob.height || inferHeight({ building: ob.type }, ob.area, ob.id).h).toFixed(2)), hasRealH: ob.hasRealH, type: ob.type, roof: ob.roof, source: ob.source });
+    ovtAdded++;
   }
-
-  const osmCount = buildings.length - ovtAdded - vidaAdded;
-  onStatus?.(`OSM:${osmCount} · OVT:+${ovtAdded} (${hUpgraded}h) · VIDA:+${vidaAdded} · POI:${pm.places.length}`);
+  parks.push(...(pm.parks || []));
+  waters.push(...(pm.waters || []));
 
   return {
-    version: '1.4',
-    meta: { centerLat:lat, centerLon:lon, sizeM, osmCount, ovtAdded, hUpgraded, vidaAdded, poiCount:pm.places.length, pmStatus:pm.status, createdAt:new Date().toISOString() },
-    terrain, buildings, roads, waters, parks, lots, walls, trees,
-    places: pm.places
+    version: '1.5',
+    meta: { centerLat: lat, centerLon: lon, sizeM, createdAt: new Date().toISOString(), ovtAdded, pmStatus: pm.status, transCount: pm.transportMeta?.length || 0 },
+    terrain, buildings, roads, waters, parks, lots, walls, trees, places: pm.places || []
   };
 }
 
 export function parseUploadedFile(text) {
   const data = JSON.parse(text);
   if (data.version && data.terrain && data.buildings) return data;
-  if (data.type !== 'FeatureCollection' || !Array.isArray(data.features)) throw new Error('Upload .city.json or GeoJSON.');
+  if (data.type !== 'FeatureCollection' || !Array.isArray(data.features)) throw new Error('Upload .city.json or GeoJSON FeatureCollection.');
   let lat0 = 0, lon0 = 0, found = false;
   for (const f of data.features) { const g = f.geometry; if (!g) continue; const c = g.type === 'Point' ? g.coordinates : (g.type === 'LineString' ? g.coordinates[0] : g.coordinates?.[0]?.[0]); if (Array.isArray(c) && c.length >= 2) { lon0 = c[0]; lat0 = c[1]; found = true; break; } }
   if (!found) throw new Error('GeoJSON has no coordinates.');
@@ -200,12 +161,14 @@ export function parseUploadedFile(text) {
   for (const f of data.features) {
     const g = f.geometry, tags = f.properties || {}; if (!g) continue;
     if (g.type === 'Polygon' && g.coordinates?.[0]?.length >= 4) {
-      const pts = cleanRing(g.coordinates[0].map(([lo,la])=>{const p=proj.toLocal(la,lo);return[Number(p.x.toFixed(2)),Number(p.z.toFixed(2))];}),true);
-      if (pts.length >= 3) { const hi = inferHeight(tags, polygonArea(pts), tags.id||'x'); buildings.push({ id:tags.id||Math.random(), pts, height:Number(hi.h.toFixed(2)), type:tags.building||'yes', roof:'flat', source:'file' }); }
+      const pts = g.coordinates[0].map(([lo, la]) => { const p = proj.toLocal(la, lo); return [Number(p.x.toFixed(2)), Number(p.z.toFixed(2))]; });
+      const area = polyArea(pts), [cx, cz] = centroid(pts), inf = inferHeight(tags, area, tags.id || 'x');
+      buildings.push({ id: tags.id || Math.random(), pts, cx, cz, area, height: Number(inf.h.toFixed(2)), type: tags.building || 'yes', roof: 'flat', source: 'file' });
     } else if (g.type === 'LineString' && g.coordinates.length >= 2) {
-      const pts = cleanRing(g.coordinates.map(([lo,la])=>{const p=proj.toLocal(la,lo);return[Number(p.x.toFixed(2)),Number(p.z.toFixed(2))];}),false);
-      roads.push({ id:tags.id||Math.random(), pts, cls:tags.highway||'residential', rank:1, width:ROAD_WIDTH[tags.highway]||5.5, bridge:tags.bridge==='yes', steps:tags.highway==='steps', layer:0 });
+      const pts = g.coordinates.map(([lo, la]) => { const p = proj.toLocal(la, lo); return [Number(p.x.toFixed(2)), Number(p.z.toFixed(2))]; });
+      roads.push({ id: tags.id || Math.random(), pts, cls: tags.highway || 'residential', width: ROAD_WIDTH[tags.highway] || 5.5, rank: ROAD_RANK[tags.highway] ?? 1, bridge: tags.bridge === 'yes', steps: tags.highway === 'steps', layer: 0, surface: tags.surface || '', smoothness: tags.smoothness || '', tracktype: tags.tracktype || '' });
     } else if (g.type === 'Point') { const p = proj.toLocal(g.coordinates[1], g.coordinates[0]); trees.push([Number(p.x.toFixed(2)), Number(p.z.toFixed(2))]); }
   }
-  return { version:'1.4', meta:{ centerLat:lat0, centerLon:lon0, sizeM:500, createdAt:new Date().toISOString() }, terrain:{ gridRes:2, sizeM:500, baseElev:0, heights:[0,0,0,0] }, buildings, roads, waters:[], parks:[], lots:[], walls:[], trees, places:[] };
+  const sizeM = 500;
+  return { version: '1.5', meta: { centerLat: lat0, centerLon: lon0, sizeM, createdAt: new Date().toISOString() }, terrain: { gridRes: 2, sizeM, baseElev: 0, heights: [0,0,0,0] }, buildings, roads, waters: [], parks: [], lots: [], walls: [], trees, places: [] };
 }
