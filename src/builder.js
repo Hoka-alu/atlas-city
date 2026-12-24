@@ -3,11 +3,12 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { hashStr, mulberry32 } from './projection.js';
 import { distToSegment, clipPolyline, subdividePts, buildRoadWithCurbs, buildDisc, buildCrosswalk, buildSteps, buildSeawalls } from './roads.js';
 import { buildStreetLife } from './life.js';
-import { createInteriorWallMaterial, createAsphaltMaterial, createWaterMaterial, createFoliageMaterial, makePalmFrondTex, makeLeafClusterTex, makeRoadTexV2, makeSidewalkTex, makeGraniteTex, makeStripedAwningTex, makeRoofTex } from './shaders.js';
+import { createInteriorWallMaterial, createWaterMaterial, createFoliageMaterial, makePalmFrondTex, makeLeafClusterTex, makeRoadTexV2, makeSidewalkTex, makeGraniteTex, makeStripedAwningTex, makeRoofTex } from './shaders.js';
 import { buildArchitecture } from './architecture.js';
 import { WorldCore } from './core/world.js';
 import { SpatialField } from './core/spatialField.js';
 import { GenomeStore } from './core/genome.js';
+import { createSurfaceAsphaltMaterial, attachRoadSurfaceDNA, buildSurfaceDetails } from './gudeye/surfaces.js';
 
 function mergeGeos(list, withUV = false) {
   const valid = list.filter(g => g?.attributes?.position?.count > 0);
@@ -66,6 +67,12 @@ function makeLampHalo() {
   g.addColorStop(0,'rgba(255,244,200,0.95)');g.addColorStop(0.35,'rgba(255,196,95,0.45)');g.addColorStop(1,'rgba(255,180,80,0)');
   ctx.fillStyle=g;ctx.fillRect(0,0,64,64);const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;return t;
 }
+function makeBumpTex() {
+  const c=document.createElement('canvas'); c.width=128; c.height=64; const ctx=c.getContext('2d');
+  ctx.fillStyle='#5c5b58'; ctx.fillRect(0,0,128,64);
+  for(let x=0;x<128;x+=16){ctx.fillStyle=(x/16)%2===0?'rgba(235,230,218,0.82)':'rgba(40,42,46,0.65)';ctx.fillRect(x,8,10,48);}
+  const t=new THREE.CanvasTexture(c); t.colorSpace=THREE.SRGBColorSpace; t.wrapS=t.wrapT=THREE.RepeatWrapping; return t;
+}
 function makeSetbackTowerGeo() {
   const b=new THREE.BoxGeometry(1,0.56,0.9);b.translate(0,0.28,0);const m=new THREE.BoxGeometry(0.76,0.3,0.72);m.translate(0,0.71,0);const cr=new THREE.BoxGeometry(0.48,0.14,0.48);cr.translate(0,0.93,0);
   return mergeGeos([b.toNonIndexed(),m.toNonIndexed(),cr.toNonIndexed()]);
@@ -90,15 +97,11 @@ export class CityEngine3D {
   constructor(canvas, onStats) {
     this.canvas = canvas; this.onStats = onStats;
     this.world = new WorldCore({ lat: 6.4297, lon: 3.4255, timeOfDay: 16.85, season: 'dry' });
-    this.field = null;
-    this.genomes = new GenomeStore();
-    this.heatModeIdx = 0;
-    this.heatCanvas = document.createElement('canvas'); this.heatCanvas.width = this.heatCanvas.height = 64;
-    this.heatTex = new THREE.CanvasTexture(this.heatCanvas);
-    this.heatTex.colorSpace = THREE.SRGBColorSpace;
-    this.heatTex.magFilter = THREE.LinearFilter;
-    this.heatMesh = null;
-    this.selectedGenomeId = null;
+    this.field = null; this.genomes = new GenomeStore();
+    this.heatModeIdx = 0; this.heatCanvas = document.createElement('canvas'); this.heatCanvas.width = this.heatCanvas.height = 64;
+    this.heatTex = new THREE.CanvasTexture(this.heatCanvas); this.heatTex.colorSpace = THREE.SRGBColorSpace; this.heatTex.magFilter = THREE.LinearFilter;
+    this.heatMesh = null; this.roadMesh = null; this.hlGroup = null; this.pciBias = 0;
+    this.selectedGenomeId = null; this._sampleFn = () => 0; this.acceptedBoxes = [];
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.35));
@@ -121,7 +124,7 @@ export class CityEngine3D {
 
     this.roadTex = makeRoadTexV2(); this.sidewalkTex = makeSidewalkTex(); this.graniteTex = makeGraniteTex();
     this.groundTex = makeGroundTexV2(); this.lampHaloTex = makeLampHalo(); this.solarPadTex = makeSolarPadTex();
-    this.awningTex = makeStripedAwningTex(); this.roofTex = makeRoofTex();
+    this.awningTex = makeStripedAwningTex(); this.roofTex = makeRoofTex(); this.bumpTex = makeBumpTex();
     this.palmFrondTex = makePalmFrondTex(); this.leafClusterTex = makeLeafClusterTex();
 
     const wu = this.world.u, po = (f, u) => ({ polygonOffset: true, polygonOffsetFactor: f, polygonOffsetUnits: u });
@@ -131,7 +134,7 @@ export class CityEngine3D {
     this.aoSkirtMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.20, depthWrite: false, ...po(-1, -2) });
     this.spillMat = new THREE.MeshBasicMaterial({ color: 0xffd180, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, ...po(-3, -6) });
     this.waterMat = createWaterMaterial(wu);
-    this.roadMat = createAsphaltMaterial(this.roadTex, wu);
+    this.roadMat = createSurfaceAsphaltMaterial(this.roadTex, wu);
     this.sidewalkMat = new THREE.MeshLambertMaterial({ map: this.sidewalkTex, vertexColors: true, ...po(-1, -2) });
     this.graniteMat = new THREE.MeshLambertMaterial({ map: this.graniteTex, vertexColors: true });
     this.solarStripMat = new THREE.MeshBasicMaterial({ color: 0x5ef6ff, ...po(-4, -8) });
@@ -156,6 +159,14 @@ export class CityEngine3D {
     this.broadLeafMat = createFoliageMaterial(this.leafClusterTex, 3.0, 0xffffff, wu);
     this.skylineMat = new THREE.MeshLambertMaterial({ color: 0x9aa4ae });
     this.padMat = new THREE.MeshBasicMaterial({ map: this.solarPadTex, ...po(-2, -4) });
+    this.hlLineMat = new THREE.LineBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.90 });
+    this.hlTickMat = new THREE.LineBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.42 });
+
+    this.surfMats = {
+      iron: new THREE.MeshLambertMaterial({ color: 0x2b3038, ...po(-7, -14) }),
+      bump: new THREE.MeshLambertMaterial({ map: this.bumpTex, ...po(-7, -14) }),
+      heave: new THREE.MeshLambertMaterial({ map: this.sidewalkTex, color: 0xbcb3a4, ...po(-3, -6) })
+    };
 
     this.lifeMats = {
       car: new THREE.MeshLambertMaterial({ color: 0xffffff }),
@@ -169,17 +180,48 @@ export class CityEngine3D {
       mote: new THREE.PointsMaterial({ color: 0xffe4aa, size: 1.4, transparent: true, opacity: 0.55, depthWrite: false })
     };
 
-    this.mats = [this.tMat,this.overlayMat,this.waterMat,this.roadMat,this.sidewalkMat,this.graniteMat,this.junctionMat,this.crossMat,this.stepMat,this.railMat,this.pierMat,this.fenceMat,this.gateMat,this.wallShaderMat,this.roofMat,this.detailMat,this.awningMat,this.poleMat,this.trMat,this.palmLeafMat,this.broadLeafMat,this.skylineMat,this.lifeMats.car,this.lifeMats.pole,this.lifeMats.bench];
+    this.mats = [this.tMat,this.overlayMat,this.waterMat,this.roadMat,this.sidewalkMat,this.graniteMat,this.junctionMat,this.crossMat,this.stepMat,this.railMat,this.pierMat,this.fenceMat,this.gateMat,this.wallShaderMat,this.roofMat,this.detailMat,this.awningMat,this.poleMat,this.trMat,this.palmLeafMat,this.broadLeafMat,this.skylineMat,this.surfMats.iron,this.surfMats.bump,this.surfMats.heave,this.lifeMats.car,this.lifeMats.pole,this.lifeMats.bench];
     this.lampPools=null; this.spillMesh=null; this.solarStripMesh=null; this.padMesh=null; this.life=null;
     this.wireOn=false; this.moodIdx=0; this.moods=['Golden','Noon','Night']; this.biomeIdx=0; this.biomes=['Real','Solar','Clay'];
     this.infillOn=true; this.lastSnap=null; this.walkMode=false; this.walkStart={x:0,y:2,z:40,ang:0}; this.walkMove=0;
     this.buildingMeta=[]; this.pickMeshes=[]; this.summaryText='No snapshot loaded'; this._ctxLost=false;
 
-    const pb=document.querySelector('.topbar .badge'); if(pb) pb.textContent='G2 · BRAIN';
+    const pb=document.querySelector('.topbar .badge'); if(pb) pb.textContent='G3 · SURF';
     WorldCore.attachContextGuard(canvas, () => { this._ctxLost=true; }, () => { this._ctxLost=false; if(this.lastSnap) this.buildCity(this.lastSnap); });
     this.injectUI(); this.bindInspector(); this.syncThreeFromWorld();
     this.clock=new THREE.Clock(); this.frames=0; this.timer=0; this.smoothMs=16.6;
     window.addEventListener('resize', () => this.resize()); this.resize(); this.loop();
+  }
+
+  // Subtle zero-occlusion cyan perimeter highlight (ground ring + roof ring + faint corner ticks!)
+  clearHighlight() {
+    if (!this.hlGroup) return;
+    this.hlGroup.traverse(c => c.geometry?.dispose?.());
+    this.root.remove(this.hlGroup);
+    this.hlGroup = null;
+  }
+  highlightBuilding(meta, boxEntry) {
+    this.clearHighlight();
+    if (!meta || !boxEntry?.pts?.length) return;
+    const pts = boxEntry.pts;
+    let minY = Infinity, maxY = -Infinity;
+    for (const [x, z] of pts) { const y = this._sampleFn(x, z); if (y < minY) minY = y; if (y > maxY) maxY = y; }
+    const gY = minY + 0.34, tY = maxY + meta.h + 0.22;
+    const botVerts = [], topVerts = [], tickVerts = [];
+    for (const [x, z] of pts) {
+      const gx = meta.cx + (x - meta.cx) * 1.055, gz = meta.cz + (z - meta.cz) * 1.055;
+      const tx = meta.cx + (x - meta.cx) * 1.03, tz = meta.cz + (z - meta.cz) * 1.03;
+      botVerts.push(new THREE.Vector3(gx, gY, gz));
+      topVerts.push(new THREE.Vector3(tx, tY, tz));
+      tickVerts.push(tx, gY, tz, tx, tY, tz);
+    }
+    const g = new THREE.Group();
+    g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(botVerts), this.hlLineMat));
+    g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(topVerts), this.hlLineMat));
+    const tg = new THREE.BufferGeometry(); tg.setAttribute('position', new THREE.Float32BufferAttribute(tickVerts, 3));
+    g.add(new THREE.LineSegments(tg, this.hlTickMat));
+    this.hlGroup = g;
+    this.root.add(g);
   }
 
   refreshHeatmap() {
@@ -187,14 +229,13 @@ export class CityEngine3D {
     const hb = document.getElementById('heatBtn'); if (hb) { hb.textContent = `Heat:${HEAT_LABELS[mode]}`; hb.classList.toggle('active', mode !== 'off'); }
     if (!this.heatMesh) return;
     if (mode === 'off' || !this.field) { this.heatMesh.visible = false; return; }
-    this.field.paintDebugCanvas(this.heatCanvas, mode);
-    this.heatTex.needsUpdate = true;
-    this.heatMesh.visible = true;
+    this.field.paintDebugCanvas(this.heatCanvas, mode); this.heatTex.needsUpdate = true; this.heatMesh.visible = true;
   }
 
-  showGenomeCard(dna, meta) {
+  showGenomeCard(dna, meta, boxEntry) {
     const card = document.getElementById('genomeCard'); if (!card || !dna) return;
     this.selectedGenomeId = dna.id;
+    this.highlightBuilding(meta, boxEntry);
     const flags = [dna.hasTank?'Tank':'', dna.hasRebar?'Rebar':'', dna.hasGrilles?'Grille':'', dna.hasDish?'Dish':''].filter(Boolean).join('·') || 'Minimal';
     document.getElementById('gHead').textContent = `${dna.id} · ${meta.h.toFixed(1)}m · ${Math.round(meta.area)}m² · ${dna.finish}/${dna.roofType}`;
     document.getElementById('gMeta').textContent = `Prof ${dna.prof} · SVF ${dna.svf} · Spine ${dna.syn} · Trap ${dna.trap} · ${flags}`;
@@ -228,10 +269,11 @@ export class CityEngine3D {
         </div>
       </div>
       <label style="display:flex;align-items:center;gap:6px;">TOD <input id="envTod" type="range" min="0" max="24" step="0.05" value="16.85" style="flex:1"></label>
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
         <label style="display:flex;align-items:center;gap:3px;">Rain <input id="envRain" type="range" min="0" max="1" step="0.02" value="0" style="width:100%"></label>
         <label style="display:flex;align-items:center;gap:3px;">Wind <input id="envWind" type="range" min="0" max="2.5" step="0.05" value="1" style="width:100%"></label>
         <label style="display:flex;align-items:center;gap:3px;">Prof <input id="envProf" type="range" min="-0.5" max="0.5" step="0.05" value="0" style="width:100%"></label>
+        <label style="display:flex;align-items:center;gap:3px;">PCI <input id="envPci" type="range" min="-0.6" max="0.4" step="0.04" value="0" style="width:100%"></label>
       </div>`;
     document.getElementById('view3D')?.appendChild(dr);
     const snBtns = dr.querySelectorAll('[data-sn]');
@@ -242,10 +284,18 @@ export class CityEngine3D {
     document.getElementById('envTod').addEventListener('input', e => this.world.applyPatch({ timeOfDay: parseFloat(e.target.value) }));
     document.getElementById('envRain').addEventListener('input', e => this.world.applyPatch({ rain: parseFloat(e.target.value) }));
     document.getElementById('envWind').addEventListener('input', e => this.world.applyPatch({ windScale: parseFloat(e.target.value) }));
-    document.getElementById('envProf').addEventListener('input', e => { if (this.field) { this.field.profBias = parseFloat(e.target.value); if (HEAT_MODES[this.heatModeIdx] === 'prof') this.refreshHeatmap(); } });
+    document.getElementById('envProf').addEventListener('input', e => {
+      if (!this.field) return;
+      this.field.profBias = parseFloat(e.target.value);
+      if (this.roadMesh) attachRoadSurfaceDNA(this.roadMesh.geometry, this.field, this.pciBias);
+      if (HEAT_MODES[this.heatModeIdx] === 'prof') this.refreshHeatmap();
+    });
+    document.getElementById('envPci').addEventListener('input', e => {
+      this.pciBias = parseFloat(e.target.value);
+      if (this.roadMesh && this.field) attachRoadSurfaceDNA(this.roadMesh.geometry, this.field, this.pciBias);
+    });
     document.getElementById('envPlayBtn').addEventListener('click', e => { const on = this.world.state.timeSpeed === 0; this.world.applyPatch({ timeSpeed: on ? 600 : 0 }); e.target.textContent = on ? '⏸' : '▶'; e.target.classList.toggle('active', on); });
 
-    // Live Editable 24-Byte Genome Card (opens when tapping any building!)
     const gc = document.createElement('div'); gc.id = 'genomeCard';
     gc.style.cssText = 'position:fixed;top:104px;left:8px;right:8px;max-width:420px;margin:0 auto;z-index:17;display:none;flex-direction:column;gap:4px;background:rgba(10,14,22,0.95);border:1px solid #67e8f9;border-radius:10px;padding:7px 10px;font-family:monospace;font-size:9.5px;color:#e6fbff;';
     gc.innerHTML = `
@@ -256,11 +306,10 @@ export class CityEngine3D {
         <label style="display:flex;align-items:center;gap:4px;">Age <input id="gAge" type="range" min="0" max="1" step="0.02" style="width:100%"></label>
       </div>`;
     document.getElementById('view3D')?.appendChild(gc);
-    document.getElementById('gClose').addEventListener('click', () => { gc.style.display = 'none'; });
+    document.getElementById('gClose').addEventListener('click', () => { gc.style.display = 'none'; this.clearHighlight(); });
     const updG = () => {
       if (!this.selectedGenomeId) return;
-      const pv = Number(document.getElementById('gProf').value), av = Number(document.getElementById('gAge').value);
-      const eff = this.genomes.setOverride(this.selectedGenomeId, { prof: pv, age: av });
+      const eff = this.genomes.setOverride(this.selectedGenomeId, { prof: Number(document.getElementById('gProf').value), age: Number(document.getElementById('gAge').value) });
       if (eff) document.getElementById('gMeta').textContent = `Prof ${eff.prof} · Age ${eff.age} · SVF ${eff.svf} · Spine ${eff.syn} · Trap ${eff.trap} (edited)`;
     };
     document.getElementById('gProf').addEventListener('input', updG);
@@ -280,9 +329,9 @@ export class CityEngine3D {
       const r=this.canvas.getBoundingClientRect(); ptr.x=((e.clientX-r.left)/r.width)*2-1; ptr.y=-((e.clientY-r.top)/r.height)*2+1;
       rc.setFromCamera(ptr,this.camera); const hits=rc.intersectObjects(this.pickMeshes,false);
       if(hits.length){
-        const pt=hits[0].point; let best=null, bd=40;
-        for(const bm of this.buildingMeta){const d=Math.hypot(pt.x-bm.cx,pt.z-bm.cz);if(d<bd){bd=d;best=bm;}}
-        if(best) this.showGenomeCard(this.genomes.getEffective(best.src), best);
+        const pt=hits[0].point; let bestIdx=-1, bd=40;
+        for(let i=0;i<this.buildingMeta.length;i++){const bm=this.buildingMeta[i],d=Math.hypot(pt.x-bm.cx,pt.z-bm.cz);if(d<bd){bd=d;bestIdx=i;}}
+        if(bestIdx>=0) this.showGenomeCard(this.genomes.getEffective(this.buildingMeta[bestIdx].src), this.buildingMeta[bestIdx], this.acceptedBoxes[bestIdx]);
       }
     });
   }
@@ -325,13 +374,14 @@ export class CityEngine3D {
   resetCamera() { this.camera.position.set(145,92,182); this.controls.target.set(0,8,0); this.controls.update(); }
 
   buildCity(snap) {
-    this.lastSnap = snap;
+    this.lastSnap = snap; this.clearHighlight();
     while (this.root.children.length) { const o=this.root.children.pop(); o.traverse?.(ch=>{ ch.geometry?.dispose?.(); if(ch.isInstancedMesh)ch.dispose(); }); }
-    this.lampPools=null; this.spillMesh=null; this.solarStripMesh=null; this.padMesh=null; this.heatMesh=null; this.life=null; this.buildingMeta=[]; this.pickMeshes=[];
+    this.lampPools=null; this.spillMesh=null; this.solarStripMesh=null; this.padMesh=null; this.heatMesh=null; this.roadMesh=null; this.life=null; this.buildingMeta=[]; this.acceptedBoxes=[]; this.pickMeshes=[];
 
     const { terrain, buildings, roads, waters, parks, lots, walls, trees, places, meta } = snap;
     this.world.applyPatch({ lat: meta?.centerLat ?? 6.4297, lon: meta?.centerLon ?? 3.4255 });
-    const sample = makeSampler(terrain), { sizeM } = terrain, half = sizeM*0.5, isTropical = Math.abs(meta?.centerLat||0)<23;
+    const sample = makeSampler(terrain); this._sampleFn = sample;
+    const { sizeM } = terrain, half = sizeM*0.5, isTropical = Math.abs(meta?.centerLat||0)<23;
 
     const tGeo=new THREE.PlaneGeometry(sizeM,sizeM,44,44); tGeo.rotateX(-Math.PI/2);
     const tPos=tGeo.attributes.position, tCol=new Float32Array(tPos.count*3); let minT=Infinity;
@@ -339,7 +389,6 @@ export class CityEngine3D {
     tGeo.setAttribute('color',new THREE.BufferAttribute(tCol,3)); tGeo.computeVertexNormals();
     this.horizonDisc.position.y=minT-0.65; this.root.add(new THREE.Mesh(tGeo,this.tMat));
 
-    // Draped 3D heatmap plane matching terrain elevation cleanly!
     const hGeo = tGeo.clone(); hGeo.translate(0, 0.72, 0);
     this.heatMesh = new THREE.Mesh(hGeo, this.heatMat); this.heatMesh.visible = false; this.root.add(this.heatMesh);
 
@@ -396,7 +445,26 @@ export class CityEngine3D {
     }
 
     for(const node of nodeMap.values()){if(node.arms.length>=2)juncGeos.push(buildDisc(node.x,node.z,node.w*0.56,node.y+0.015,0xffffff));if(node.arms.length>=3){if(signalNodes.length<24){const[ax,az]=node.arms[0],l=Math.hypot(ax,az)||1;signalNodes.push([node.x+(ax/l)*(node.w*0.65)-(az/l)*3.5,node.z+(az/l)*(node.w*0.65)+(ax/l)*3.5,Math.atan2(ax,az)]);}for(const[ax,az,aw]of node.arms.slice(0,4)){const l=Math.hypot(ax,az)||1;crossGeos.push(buildCrosswalk(node.x+(ax/l)*(node.w*0.62),node.z+(az/l)*(node.w*0.62),ax,az,Math.min(aw,9),node.y+0.04));}}}
-    if(roadGeos.length)this.root.add(new THREE.Mesh(mergeGeos(roadGeos,true),this.roadMat));
+
+    const arch=buildArchitecture({buildings,parks,waters,lots,places,roadSegs,sample,half,sizeM,centerLat:meta?.centerLat||0,centerLon:meta?.centerLon||0,infillOn:this.infillOn});
+    this.buildingMeta=arch.meta; this.acceptedBoxes=arch.acceptedBoxes; autoTrees.push(...arch.extraTrees);
+
+    // Bake SpatialField FIRST so G3 Surfaces & G2 Genomes both read live context!
+    const t0 = performance.now();
+    this.field = new SpatialField(sizeM).bake({ buildings, roads, parks, waters, places, sample, windX: this.world.forces.windX, windZ: this.world.forces.windZ });
+    this.field.profBias = parseFloat(document.getElementById('envProf')?.value || '0') || 0;
+    this.pciBias = parseFloat(document.getElementById('envPci')?.value || '0') || 0;
+    this.genomes.clear();
+    for (const bm of arch.meta) this.genomes.registerBuilding(bm, this.field);
+    const bakeMs = (performance.now() - t0).toFixed(1);
+    this.refreshHeatmap();
+
+    if(roadGeos.length){
+      const rGeo = mergeGeos(roadGeos, true);
+      attachRoadSurfaceDNA(rGeo, this.field, this.pciBias);
+      this.roadMesh = new THREE.Mesh(rGeo, this.roadMat);
+      this.root.add(this.roadMesh);
+    }
     if(swGeos.length)this.root.add(new THREE.Mesh(mergeGeos(swGeos,true),this.sidewalkMat));
     if(granGeos.length)this.root.add(new THREE.Mesh(mergeGeos(granGeos,true),this.graniteMat));
     if(solarGeos.length){this.solarStripMesh=new THREE.Mesh(mergeGeos(solarGeos),this.solarStripMat);this.solarStripMesh.visible=this.biomeIdx===1;this.root.add(this.solarStripMesh);}
@@ -405,6 +473,9 @@ export class CityEngine3D {
     if(stepGeos.length)this.root.add(new THREE.Mesh(mergeGeos(stepGeos),this.stepMat));
     if(railGeos.length)this.root.add(new THREE.Mesh(mergeGeos(railGeos),this.railMat));
     if(pierGeos.length)this.root.add(new THREE.Mesh(mergeGeos(pierGeos,true),this.pierMat));
+
+    // G3 SURFACES: Storm drain grates, speed bumps, manholes & tree-root sidewalk heaving!
+    this.root.add(buildSurfaceDetails({ roadSegs, autoTrees, field: this.field, sample, half, mats: this.surfMats }));
 
     const fenceGeos=[], gateGeos=[];
     for(const wl of walls||[])for(const run of clipPolyline(wl.pts,half-1))for(let i=0;i<run.length-1;i++){
@@ -415,18 +486,6 @@ export class CityEngine3D {
     }
     if(fenceGeos.length)this.root.add(new THREE.Mesh(mergeGeos(fenceGeos),this.fenceMat));
     if(gateGeos.length)this.root.add(new THREE.Mesh(mergeGeos(gateGeos),this.gateMat));
-
-    const arch=buildArchitecture({buildings,parks,waters,lots,places,roadSegs,sample,half,sizeM,centerLat:meta?.centerLat||0,centerLon:meta?.centerLon||0,infillOn:this.infillOn});
-    this.buildingMeta=arch.meta; autoTrees.push(...arch.extraTrees);
-
-    // G2 BRAIN: Bake 64x64 SpatialField (<8ms) & synthesize 24-byte deterministic Genome DNA!
-    const t0 = performance.now();
-    this.field = new SpatialField(sizeM).bake({ buildings, roads, parks, waters, places, sample, windX: this.world.forces.windX, windZ: this.world.forces.windZ });
-    this.field.profBias = parseFloat(document.getElementById('envProf')?.value || '0') || 0;
-    this.genomes.clear();
-    for (const bm of arch.meta) this.genomes.registerBuilding(bm, this.field);
-    const bakeMs = (performance.now() - t0).toFixed(1);
-    this.refreshHeatmap();
 
     walkCandidates.sort((a,b)=>b.len-a.len);
     const safeSpot=walkCandidates.find(c=>!arch.acceptedBoxes.some(ab=>c.x>=ab.bb.minX-2&&c.x<=ab.bb.maxX+2&&c.z>=ab.bb.minZ-2&&c.z<=ab.bb.maxZ+2));
@@ -464,7 +523,7 @@ export class CityEngine3D {
     this.life=buildStreetLife({paths:trafficPaths,signalNodes,poleSpots,propSpots,sample,half,isTropical,mats:this.lifeMats});
     this.root.add(this.life.group);
     this.applyBiomeLook(); this.syncThreeFromWorld();
-    this.summaryText=`${arch.count} bldgs · OVT:${meta?.ovtAdded||0} POI:${arch.signGeos.length} · AI:${bakeMs}ms`;
+    this.summaryText=`${arch.count} bldgs · OVT:${meta?.ovtAdded||0} · AI:${bakeMs}ms`;
     this.resetCamera();
   }
 
