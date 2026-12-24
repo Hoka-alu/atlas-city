@@ -156,7 +156,7 @@ export function buildRoadWithCurbs(pts, width, sample, roadOff, bridge, swWidth 
           0,1,0, 0.4,0.96,1.0);
       }
       const ylT=sample(lSwOut[i][0],lSwOut[i][2]), ylT1=sample(lSwOut[i+1][0],lSwOut[i+1][2]);
-      if (!hitsOtherRoad(lCx, lCz, 1.8) && (lSwOut[i][1]-ylT > 0.28 || lSwOut[i+1][1]-ylT1 > 0.28)) {
+      if (!hitsOtherRoad(lCx, lCz, 1.8) && (lSwOut[i][1]-ylT > 0.78 || lSwOut[i+1][1]-ylT1 > 0.28)) {
         const d0=Math.min(ylT-0.6,lSwOut[i][1]-0.4), d1=Math.min(ylT1-0.6,lSwOut[i+1][1]-0.4);
         pushQuadDir(gP,gN,gC,gU, [lSwOut[i][0],d0,lSwOut[i][2]], lSwOut[i], lSwOut[i+1], [lSwOut[i+1][0],d1,lSwOut[i+1][2]], mx,0,mz, 0.72,0.69,0.64, [su0,0],[su0,1],[su1,1],[su1,0]);
       }
@@ -171,7 +171,7 @@ export function buildRoadWithCurbs(pts, width, sample, roadOff, bridge, swWidth 
           0,1,0, 0.4,0.96,1.0);
       }
       const yrT=sample(rSwOut[i][0],rSwOut[i][2]), yrT1=sample(rSwOut[i+1][0],rSwOut[i+1][2]);
-      if (!hitsOtherRoad(rCx, rCz, 1.8) && (rSwOut[i][1]-yrT > 0.28 || rSwOut[i+1][1]-yrT1 > 0.28)) {
+      if (!hitsOtherRoad(rCx, rCz, 1.8) && (rSwOut[i][1]-yrT > 0.78 || rSwOut[i+1][1]-yrT1 > 0.28)) {
         const d0=Math.min(yrT-0.6,rSwOut[i][1]-0.4), d1=Math.min(yrT1-0.6,rSwOut[i+1][1]-0.4);
         pushQuadDir(gP,gN,gC,gU, [rSwOut[i][0],d0,rSwOut[i][2]], rSwOut[i], rSwOut[i+1], [rSwOut[i+1][0],d1,rSwOut[i+1][2]], -mx,0,-mz, 0.72,0.69,0.64, [su0,0],[su0,1],[su1,1],[su1,0]);
       }
