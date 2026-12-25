@@ -280,8 +280,8 @@ export function computeWSSRoof(rawPts, opts = {}) {
   });
 
   const makeLoop = (poly, ws) => poly.map((p, i) => ({ x: p[0], z: p[1], w: ws[i], n: inwardNormalXZ(p, poly[(i + 1) % poly.length]) }));
-  const stage1 = propagateWSS(makeLoop(eavePts, weights), mode === 'mansard' ? slope * 1.65 : slope, (mode === 'mansard' ? maxH * 0.55 : maxH) / Math.max(0.1, slope), 0, 0);
-
+  const s1 = mode === 'mansard' ? slope * 1.65 : slope;
+  const stage1 = propagateWSS(makeLoop(eavePts, weights), s1, (mode === 'mansard' ? maxH * 0.55 : maxH) / Math.max(0.1, s1), 0, 0);
   let roofTris = stage1.roofTris, gableTris = stage1.gableTris, ridges = stage1.ridges, valleys = stage1.valleys;
   let capLoops = stage1.remainingLoops.map(lp => lp.map(v => [v.x, v.z])), capY = stage1.endY;
 
