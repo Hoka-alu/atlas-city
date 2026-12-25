@@ -474,8 +474,8 @@ export class CityEngine3D {
     this.life.group.traverse(ch => { if (ch.isInstancedMesh && ch.material === this.lifeMats.car && ch.count > 0 && !this.carInst) this.carInst = ch; });
 
     this.applyBiomeLook(); this.syncThreeFromWorld();
-    const osmR = this.dnaStore.roads.filter(d => d.src === 'OSM').length;
-    this.summaryText=`${arch.count} bldgs · R-OSM:${osmR} · AI:${bakeMs}ms`;
+    const ws = arch.wssStats ? `WSS:${arch.wssStats.roofs}r/${arch.wssStats.bad}err` : '';
+    this.summaryText=`${arch.count} bldgs · ${ws} · AI:${bakeMs}ms`;
     this.resetCamera();
   }
 
