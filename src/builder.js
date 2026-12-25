@@ -163,7 +163,7 @@ export class CityEngine3D {
     this.infillOn=true; this.lastSnap=null; this.walkMode=false; this.walkStart={x:0,y:2,z:40,ang:0}; this.walkMove=0;
     this.buildingMeta=[]; this.pickMeshes=[]; this.summaryText='No snapshot loaded'; this._ctxLost=false;
 
-    const pb=document.querySelector('.topbar .badge'); if(pb) pb.textContent='G4 · BUILD';
+    const pb=document.querySelector('.topbar .badge'); if(pb) pb.textContent='M1 · WSS';
     WorldCore.attachContextGuard(canvas, () => { this._ctxLost=true; }, () => { this._ctxLost=false; if(this.lastSnap) this.buildCity(this.lastSnap); });
     this.injectUI(); this.bindInspector(); this.syncThreeFromWorld();
     this.clock=new THREE.Clock(); this.frames=0; this.timer=0; this.smoothMs=16.6;
