@@ -1,6 +1,6 @@
-// MORPHO-ARCH M1 Integration: wires geometry.js WSS roofs (hip/gable/mansard/shed/flat),
-// valley flashing (Q37), safe pointInPoly rooftop props (Q128), stepped cliff plinths (Q28),
-// arc-length continuous UVs (Q30), & zero-error telemetry (Q69) into the live renderer!
+// MORPHO-ARCH M2b: Wires priors.js (NBS Wave 5 + global tables, Q3-Q5, Q8, Q10),
+// real Overture/OSM building_part setbacks (Q2), real entrance nodes (Q6),
+// + M1 WSS roofs, valley flashings, safe roof props, cliff plinths & arc-length UVs!
 import * as THREE from 'three';
 import { hashStr, mulberry32 } from './projection.js';
 import { distToSegment } from './roads.js';
@@ -8,6 +8,7 @@ import {
   signedAreaXZ, pointInPoly, cleanPolygon, computeOBB,
   computeSteppedPlinth, buildContinuousArcUVs, sampleSafeRoofPoint, computeWSSRoof
 } from './gudeye/arch/geometry.js';
+import { inferBuildingPriors, parseColorHex } from './gudeye/arch/priors.js';
 
 function aabbOf(pts) {
   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
@@ -48,8 +49,17 @@ function pushLineBeam(pos, nor, col, a, b, rad, cr, cg, cb) {
   g.translate((a[0]+b[0])*0.5, (a[1]+b[1])*0.5, (a[2]+b[2])*0.5);
   pushGeo(pos, nor, col, g, cr, cg, cb);
 }
+function pushFlatCap(rPos, rNor, rCol, rUv, pts, y, rc) {
+  try {
+    const sh = new THREE.Shape(); pts.forEach(([x,z],i) => { if(i===0)sh.moveTo(x,-z);else sh.lineTo(x,-z); });
+    const g = new THREE.ShapeGeometry(sh); g.rotateX(-Math.PI/2); g.translate(0, y, 0);
+    const ni = g.toNonIndexed(), p = ni.attributes.position.array;
+    for (let k = 0; k < p.length; k += 9) pushTriOut(rPos,rNor,rCol,[p[k],p[k+1],p[k+2]],[p[k+3],p[k+4],p[k+5]],[p[k+6],p[k+7],p[k+8]],rc.r,rc.g,rc.b,rUv,[0,1,0]);
+    g.dispose(); ni.dispose();
+  } catch {}
+}
 
-export function buildArchitecture({ buildings, parks, waters, lots, places, roadSegs, sample, half, sizeM, centerLat, centerLon, infillOn }) {
+export function buildArchitecture({ buildings, parks, waters, lots, places, roadSegs, sample, half, sizeM, centerLat, centerLon, infillOn, field = null }) {
   const cleanList = [], acceptedBoxes = [];
   const sorted = [...(buildings || [])].sort((a, b) => {
     const r = s => s === 'osm' ? 0 : (s === 'ovt' ? 1 : (s === 'ovt-part' ? 3 : 2));
@@ -90,7 +100,7 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
       const bb = aabbOf(pts); if (acceptedBoxes.some(ab => aabbOverlapRatio(bb, ab.bb) > 0.08 || pointInPoly(x, z, ab.pts))) continue;
       const h = minD < 26 && rndInf() < 0.28 ? 16 + rndInf()*20 : 6.2 + rndInf()*7.5;
       acceptedBoxes.push({ bb, pts });
-      cleanList.push({ id: `INF-${cleanList.length}`, pts, cx: x, cz: z, area: bw*bd, h, type: h > 15 ? 'commercial' : 'residential', bb, obb: computeOBB(pts), src: 'Infill' });
+      cleanList.push({ id: `INF-${cleanList.length}`, pts, cx: x, cz: z, area: bw*bd, h, type: h > 15 ? 'commercial' : 'residential', bb, obb: computeOBB(pts), src: 'Infill', entrances: [], parts: [] });
       infCount++; if (rndInf() < 0.45) extraTrees.push([x + bw*0.72, z + bd*0.6]);
     }
   }
@@ -98,69 +108,91 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
   const wPos=[],wNor=[],wCol=[],wUv=[],wTan=[],wStyle=[],wLocH=[],wBldgIdx=[];
   const rPos=[],rNor=[],rCol=[],rUv=[], dPos=[],dNor=[],dCol=[];
   const aPos=[],aNor=[],aCol=[],aUv=[], padGeos=[], aoSkirts=[], spillGeos=[], meta=[];
-  const wallPal=[0xefe6d8,0xe4d3be,0xd9bfaa,0xcfd7de,0xe6d4be,0xdcb89d];
-  const terraPal=[0xb35f42,0xa2543b,0x8a5443,0x626a72];
   const awnPal=[0xc2483a,0x26747e,0xd49638,0x354d73];
   const wssStats = { roofs: 0, bad: 0, ridges: 0, valleys: 0, fallbacks: 0 };
+  const m2Stats  = { partsRendered: 0, realEnts: 0, obsH: 0, obsRoof: 0, obsCol: 0, total: cleanList.length };
+
+  const emitWallLoop = (loopPts, yBot, yTop, yDatum, bayW, flH, styleId, wt, bIdx, aoLow) => {
+    const arcU = buildContinuousArcUVs(loopPts, bayW);
+    for (let i = 0; i < loopPts.length; i++) {
+      const a = loopPts[i], c = loopPts[(i+1)%loopPts.length], dx=c[0]-a[0], dz=c[1]-a[1], len=Math.hypot(dx,dz);
+      if (len < 0.35) continue;
+      const tx=dx/len, tz=dz/len, nx=-tz, nz=tx;
+      const bays = Math.max(1, Math.round(len / bayW)), u0 = Math.floor(arcU[i]), u1 = u0 + bays;
+      const v0 = (yBot - yDatum) / flH, v1 = (yTop - yDatum) / flH;
+      const p0=[a[0],yBot,a[1]], p1=[c[0],yBot,c[1]], p2=[c[0],yTop,c[1]], p3=[a[0],yTop,a[1]];
+      const verts=[p0,p1,p2,p0,p2,p3], uvs=[[u0,v0],[u1,v0],[u1,v1],[u0,v0],[u1,v1],[u0,v1]];
+      const locHs=[yBot-yDatum,yBot-yDatum,yTop-yDatum,yBot-yDatum,yTop-yDatum,yTop-yDatum], aos=[aoLow,aoLow,1,aoLow,1,1];
+      for (let k = 0; k < 6; k++) {
+        wPos.push(verts[k][0],verts[k][1],verts[k][2]); wNor.push(nx,0,nz);
+        wCol.push(wt.r*aos[k],wt.g*aos[k],wt.b*aos[k]); wUv.push(uvs[k][0],uvs[k][1]);
+        wTan.push(tx,0,tz); wStyle.push(styleId); wLocH.push(locHs[k]); wBldgIdx.push(bIdx);
+      }
+    }
+  };
 
   for (const b of cleanList) {
     const bIdx = meta.length, rnd = mulberry32(hashStr(String(b.id)));
     const pts = b.pts, h = b.h, area = b.area, obb = b.obb || computeOBB(pts);
+    const minSpan = Math.min(obb.lenU, obb.lenV);
     const plinth = computeSteppedPlinth(pts, sample, 4.5); // Q28: cliff-safe Porto datum!
     const baseY = plinth.baseY, maxY = plinth.datumY, topY = maxY + h;
 
-    const isOffice = h >= 22 || /office|commercial|hotel|bank/i.test(b.type);
-    const isRes = !isOffice && (area < 360 || /house|residential|apartment/i.test(b.type));
+    // Q3-Q5, Q8, Q10: Regional NBS Wave 5 / global Bayesian priors (Observed always wins!)
+    const pr = inferBuildingPriors(b, { lat: centerLat, lon: centerLon, field, minSpan, rng: rnd });
+    if (pr.observed.height) m2Stats.obsH++;
+    if (pr.observed.roofShape) m2Stats.obsRoof++;
+    if (pr.observed.wallColor) m2Stats.obsCol++;
+
+    const isOffice = h >= 22 || pr.wallMat === 'glass' || /office|commercial|hotel|bank/i.test(b.type);
+    const isRes = !isOffice && (area < 360 || pr.use === 'res');
     const styleId = isOffice ? 0 : (isRes ? 1 : 2);
     const bayW = isOffice ? 3.8 : 4.2, flH = isOffice ? 3.4 : 3.2;
-    const wt = new THREE.Color(isOffice ? 0xdbe5ee : wallPal[Math.floor(rnd()*wallPal.length)]);
+    const wt = new THREE.Color(pr.wallColor), rc = new THREE.Color(pr.roofColor);
+    let roofMode = pr.roofShape;
+    const obsList = [pr.observed.height?'H':'', pr.observed.roofShape?'R':'', pr.observed.wallColor?'C':'', pr.observed.wallMat?'M':'', pr.observed.entrance?'E':''].filter(Boolean).join('');
 
-    // Pick roof mode (respects real OSM roof:shape when present!)
-    let roofMode = 'flat';
-    const rs = (b.roof || '').toLowerCase();
-    if (h < 15 && area < 420) {
-      if (/gable/.test(rs)) roofMode = 'gable';
-      else if (/mansard|gambrel/.test(rs)) roofMode = 'mansard';
-      else if (/skillion|shed/.test(rs)) roofMode = 'shed';
-      else if (/hip|pyramid/.test(rs)) roofMode = 'hip';
-      else {
-        const pick = rnd();
-        roofMode = pick < 0.50 ? 'hip' : (pick < 0.78 ? 'gable' : (pick < 0.90 ? 'mansard' : 'shed'));
-      }
-    }
-    meta.push({ src: b.src, type: b.type, roofMode, h, area, cx: b.cx, cz: b.cz });
+    meta.push({
+      src: b.src, type: b.type, roofMode, h, area, cx: b.cx, cz: b.cz,
+      region: pr.region, epoch: pr.epoch, use: pr.use, wallMat: pr.wallMat, roofMat: pr.roofMat,
+      elecAccess: pr.elecAccess, compoundBias: pr.compoundBias,
+      partsCount: b.parts?.length || 0, entCount: b.entrances?.length || 0, obsFlags: obsList || 'Inf'
+    });
 
     // Ground AO skirt
     const sk = new THREE.Shape(); pts.forEach(([x, z], i) => { const ox=b.cx+(x-b.cx)*1.12, oz=b.cz+(z-b.cz)*1.12; if(i===0)sk.moveTo(ox,-oz);else sk.lineTo(ox,-oz); });
     const skg = new THREE.ShapeGeometry(sk); skg.rotateX(-Math.PI/2); skg.translate(0, plinth.minY + 0.06, 0); aoSkirts.push(skg.toNonIndexed());
 
     // Q30: Continuous arc-length UVs + integer bay snapping along exterior half-edge loop
-    const arcU = buildContinuousArcUVs(pts, bayW);
+    emitWallLoop(pts, baseY, topY, maxY, bayW, flH, styleId, wt, bIdx, 0.72);
+    const ents = b.entrances || [];
+
     for (let i = 0; i < pts.length; i++) {
       const a = pts[i], c = pts[(i+1)%pts.length], dx=c[0]-a[0], dz=c[1]-a[1], len=Math.hypot(dx,dz);
       if (len < 0.35) continue;
       const tx=dx/len, tz=dz/len, nx=-tz, nz=tx, angY=-Math.atan2(dz,dx);
       const bays = Math.max(1, Math.round(len / bayW)), actualBayW = len / bays;
-      const u0 = Math.floor(arcU[i]), u1 = u0 + bays;
-      const v0 = (baseY - maxY) / flH, v1 = (topY - maxY) / flH;
-      const p0=[a[0],baseY,a[1]], p1=[c[0],baseY,c[1]], p2=[c[0],topY,c[1]], p3=[a[0],topY,a[1]];
-      const verts=[p0,p1,p2,p0,p2,p3], uvs=[[u0,v0],[u1,v0],[u1,v1],[u0,v0],[u1,v1],[u0,v1]];
-      const locHs=[baseY-maxY,baseY-maxY,h,baseY-maxY,h,h], aos=[0.72,0.72,1,0.72,1,1];
-      for (let k = 0; k < 6; k++) { wPos.push(verts[k][0],verts[k][1],verts[k][2]); wNor.push(nx,0,nz); wCol.push(wt.r*aos[k],wt.g*aos[k],wt.b*aos[k]); wUv.push(uvs[k][0],uvs[k][1]); wTan.push(tx,0,tz); wStyle.push(styleId); wLocH.push(locHs[k]); wBldgIdx.push(bIdx); }
-
       if (i % 2 === 0 && h < 45) pushBox(dPos,dNor,dCol, a[0]+nx*0.07, (baseY+topY)*0.5, a[1]+nz*0.07, 0.10, topY-baseY, 0.10, angY, 0.25,0.27,0.30);
 
-      const mx=(a[0]+c[0])*0.5, mz=(a[1]+c[1])*0.5;
-      const nearRoad = roadSegs.some(seg => distToSegment(mx,mz,seg.a,seg.b)-seg.w*0.5 < 14);
-      if (nearRoad && len >= 5.5 && i < 2) {
-        pushBox(dPos,dNor,dCol, mx+nx*0.36, maxY+0.12, mz+nz*0.36, Math.min(2.6,actualBayW*0.72), 0.24, 0.72, angY, 0.62,0.60,0.56);
-        const sg=new THREE.PlaneGeometry(Math.min(len*0.7,9),3.4); sg.rotateX(-Math.PI/2); sg.rotateY(angY); sg.translate(mx+nx*1.65,maxY+0.30,mz+nz*1.65); spillGeos.push(sg.toNonIndexed());
+      // Q6: Real OSM entrance placement first, road-facing fallback second!
+      let ex = (a[0]+c[0])*0.5, ez = (a[1]+c[1])*0.5, isRealEnt = false;
+      const l2 = dx*dx + dz*dz;
+      for (const en of ents) {
+        if (distToSegment(en.x, en.z, a, c) < 3.2) {
+          const t = Math.max(0.14, Math.min(0.86, ((en.x-a[0])*dx + (en.z-a[1])*dz) / (l2 || 1)));
+          ex = a[0] + dx*t; ez = a[1] + dz*t; isRealEnt = true; m2Stats.realEnts++; break;
+        }
       }
-      if (nearRoad && len >= 5.5 && len <= 40 && h >= 5.5 && rnd() > 0.38) {
+      const nearRoad = roadSegs.some(seg => distToSegment(ex,ez,seg.a,seg.b)-seg.w*0.5 < 14);
+      if ((isRealEnt || (nearRoad && i < 2)) && len >= 4.5) {
+        pushBox(dPos,dNor,dCol, ex+nx*0.36, maxY+0.12, ez+nz*0.36, Math.min(2.6,actualBayW*0.72), 0.24, 0.72, angY, 0.62,0.60,0.56);
+        const sg=new THREE.PlaneGeometry(Math.min(len*0.7,9),3.4); sg.rotateX(-Math.PI/2); sg.rotateY(angY); sg.translate(ex+nx*1.65,maxY+0.30,ez+nz*1.65); spillGeos.push(sg.toNonIndexed());
+      }
+      if ((isRealEnt || (nearRoad && rnd() > 0.38)) && len >= 5.5 && len <= 40 && h >= 5.5) {
         const awW=Math.min(len*0.68,10.5), ac=new THREE.Color(awnPal[Math.floor(rnd()*awnPal.length)]);
-        const ag=new THREE.BoxGeometry(awW,0.13,1.15); ag.rotateX(0.35); ag.rotateY(angY); ag.translate(mx+nx*0.52,maxY+3.65,mz+nz*0.52);
+        const ag=new THREE.BoxGeometry(awW,0.13,1.15); ag.rotateX(0.35); ag.rotateY(angY); ag.translate(ex+nx*0.52,maxY+3.65,ez+nz*0.52);
         pushGeo(aPos,aNor,aCol,ag,ac.r,ac.g,ac.b,aUv);
-        for(const s of [-awW*0.38,awW*0.38]) pushBox(dPos,dNor,dCol,mx+tx*s+nx*0.32,maxY+3.35,mz+tz*s+nz*0.32,0.08,0.58,0.08,angY,0.20,0.21,0.24);
+        for(const s of [-awW*0.38,awW*0.38]) pushBox(dPos,dNor,dCol,ex+tx*s+nx*0.32,maxY+3.35,ez+tz*s+nz*0.32,0.08,0.58,0.08,angY,0.20,0.21,0.24);
       }
       if (!isOffice && len >= 6.0 && h >= 6.8 && rnd() > 0.42) {
         const floors = Math.min(4, Math.floor(h / flH));
@@ -174,38 +206,41 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
       }
     }
 
-    // --- MORPHO-ARCH M1: TRUE WEIGHTED STRAIGHT SKELETON (WSS) ROOF! ---
-    const rc = new THREE.Color(roofMode === 'flat' ? (isOffice ? 0x5c646d : 0x7a746c) : terraPal[Math.floor(rnd()*terraPal.length)]);
+    // Q2: Extrude real joined upper/setback building_part children (zero parent z-fighting!)
+    if (b.parts?.length) {
+      for (const pt of b.parts.slice(0, 8)) {
+        const pPts = cleanPolygon(pt.pts, 0.25, 0.06);
+        if (pPts.length < 3 || Math.abs(signedAreaXZ(pPts)) < 12) continue;
+        const pMinH = Math.max(0, pt.minHeight || 0);
+        const pTopH = Math.min(130, pt.height || h);
+        if (pTopH <= h + 0.4 && pMinH <= 0.4) continue;
+        const pBot = maxY + (pMinH > 0.4 ? pMinH : h - 0.15), pTop = maxY + Math.max(pMinH + 2.4, pTopH);
+        if (pTop <= pBot + 0.5) continue;
+        const pCol = new THREE.Color(parseColorHex(pt.wallColor) ?? pr.wallColor);
+        emitWallLoop(pPts, pBot, pTop, maxY, bayW, flH, styleId, pCol, bIdx, 0.86);
+        pushFlatCap(rPos, rNor, rCol, rUv, pPts, pTop, rc);
+        for (let i = 0; i < pPts.length; i++) {
+          const p0=pPts[i], p1=pPts[(i+1)%pPts.length], dx=p1[0]-p0[0], dz=p1[1]-p0[1], len=Math.hypot(dx,dz);
+          if (len >= 0.8) pushBox(dPos,dNor,dCol,(p0[0]+p1[0])*0.5,pTop+0.36,(p0[1]+p1[1])*0.5,len,0.72,0.30,-Math.atan2(dz,dx),0.78,0.75,0.70);
+        }
+        m2Stats.partsRendered++;
+      }
+    }
+
+    // --- MORPHO-ARCH M1: TRUE WEIGHTED STRAIGHT SKELETON (WSS) ROOF w/ Q8 roofHeight! ---
     if (roofMode !== 'flat') {
       let wss = null;
       try {
-        wss = computeWSSRoof(pts, { mode: roofMode, slope: roofMode === 'shed' ? 0.28 : 0.60, maxH: roofMode === 'mansard' ? 3.8 : 3.6, overhang: 0.44 });
+        wss = computeWSSRoof(pts, { mode: roofMode, slope: roofMode === 'shed' ? 0.28 : 0.60, maxH: pr.roofHeight || 3.6, overhang: 0.44 });
       } catch { wss = null; }
       if (wss && wss.stats.ok && wss.roofTris.length > 0) {
         wssStats.roofs++; wssStats.bad += wss.stats.bad; wssStats.ridges += wss.ridges.length; wssStats.valleys += wss.valleys.length;
-        for (const [p0, p1, p2, dir] of wss.roofTris) {
-          pushTriOut(rPos, rNor, rCol, [p0[0], p0[1]+topY, p0[2]], [p1[0], p1[1]+topY, p1[2]], [p2[0], p2[1]+topY, p2[2]], rc.r, rc.g, rc.b, rUv, dir);
-        }
-        // Upright triangular gable/shed plaster end walls matching building wall tint!
-        for (const [p0, p1, p2, dir] of wss.gableTris) {
-          pushTriOut(dPos, dNor, dCol, [p0[0], p0[1]+topY, p0[2]], [p1[0], p1[1]+topY, p1[2]], [p2[0], p2[1]+topY, p2[2]], wt.r*0.92, wt.g*0.92, wt.b*0.92, null, dir);
-        }
-        // Flat-cap any remaining mansard/truncated ridge loop cleanly
-        for (const lp of wss.capLoops || []) {
-          if (lp.length < 3) continue;
-          try {
-            const cSh = new THREE.Shape(); lp.forEach(([x,z],i) => { if(i===0)cSh.moveTo(x,-z);else cSh.lineTo(x,-z); });
-            const cg = new THREE.ShapeGeometry(cSh); cg.rotateX(-Math.PI/2); cg.translate(0, topY + wss.capY, 0);
-            const ni = cg.toNonIndexed(), p = ni.attributes.position.array;
-            for (let k = 0; k < p.length; k += 9) pushTriOut(rPos,rNor,rCol,[p[k],p[k+1],p[k+2]],[p[k+3],p[k+4],p[k+5]],[p[k+6],p[k+7],p[k+8]], rc.r*0.90, rc.g*0.90, rc.b*0.90, rUv, [0,1,0]);
-            cg.dispose(); ni.dispose();
-          } catch {}
-        }
-        // Eave fascia skirt + dark underside soffit closure!
+        for (const [p0, p1, p2, dir] of wss.roofTris) pushTriOut(rPos, rNor, rCol, [p0[0], p0[1]+topY, p0[2]], [p1[0], p1[1]+topY, p1[2]], [p2[0], p2[1]+topY, p2[2]], rc.r, rc.g, rc.b, rUv, dir);
+        for (const [p0, p1, p2, dir] of wss.gableTris) pushTriOut(dPos, dNor, dCol, [p0[0], p0[1]+topY, p0[2]], [p1[0], p1[1]+topY, p1[2]], [p2[0], p2[1]+topY, p2[2]], wt.r*0.92, wt.g*0.92, wt.b*0.92, null, dir);
+        for (const lp of wss.capLoops || []) if (lp.length >= 3) pushFlatCap(rPos, rNor, rCol, rUv, lp, topY + wss.capY, rc.clone().multiplyScalar(0.9));
         const ep = wss.eavePts;
         for (let i = 0; i < ep.length; i++) {
-          const e0 = ep[i], e1 = ep[(i+1)%ep.length], dx=e1[0]-e0[0], dz=e1[1]-e0[1], l=Math.hypot(dx,dz)||1;
-          const fnx = -dz/l, fnz = dx/l;
+          const e0 = ep[i], e1 = ep[(i+1)%ep.length], dx=e1[0]-e0[0], dz=e1[1]-e0[1], l=Math.hypot(dx,dz)||1, fnx=-dz/l, fnz=dx/l;
           pushTriOut(dPos,dNor,dCol,[e0[0],topY,e0[1]],[e1[0],topY,e1[1]],[e1[0],topY-0.22,e1[1]],0.26,0.24,0.22,null,[fnx,0,fnz]);
           pushTriOut(dPos,dNor,dCol,[e0[0],topY,e0[1]],[e1[0],topY-0.22,e1[1]],[e0[0],topY-0.22,e0[1]],0.26,0.24,0.22,null,[fnx,0,fnz]);
         }
@@ -216,25 +251,17 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
           for (let k = 0; k < p.length; k += 9) pushTriOut(dPos,dNor,dCol,[p[k],p[k+1],p[k+2]],[p[k+3],p[k+4],p[k+5]],[p[k+6],p[k+7],p[k+8]],0.22,0.20,0.18,null,[0,-1,0]);
           sg.dispose(); ni.dispose();
         } catch {}
-        // Q37: Dark metallic ridge caps & valley gutter flashing strips!
         for (const [r0, r1] of wss.ridges.slice(0, 6)) pushLineBeam(dPos,dNor,dCol,[r0[0],r0[1]+topY+0.04,r0[2]],[r1[0],r1[1]+topY+0.04,r1[2]],0.09,0.28,0.25,0.23);
         for (const [v0, v1] of wss.valleys.slice(0, 8)) pushLineBeam(dPos,dNor,dCol,[v0[0],v0[1]+topY+0.03,v0[2]],[v1[0],v1[1]+topY+0.03,v1[2]],0.06,0.22,0.24,0.26);
       } else { wssStats.fallbacks++; roofMode = 'flat'; }
     }
 
     if (roofMode === 'flat') {
-      try {
-        const rsh = new THREE.Shape(); pts.forEach(([x,z],i) => { if(i===0)rsh.moveTo(x,-z);else rsh.lineTo(x,-z); });
-        const rg = new THREE.ShapeGeometry(rsh); rg.rotateX(-Math.PI/2); rg.translate(0, topY, 0);
-        const ni = rg.toNonIndexed(), p = ni.attributes.position.array;
-        for (let k = 0; k < p.length; k += 9) pushTriOut(rPos,rNor,rCol,[p[k],p[k+1],p[k+2]],[p[k+3],p[k+4],p[k+5]],[p[k+6],p[k+7],p[k+8]],rc.r,rc.g,rc.b,rUv,[0,1,0]);
-        rg.dispose(); ni.dispose();
-      } catch {}
+      pushFlatCap(rPos, rNor, rCol, rUv, pts, topY, rc);
       for (let i = 0; i < pts.length; i++) {
         const p0=pts[i], p1=pts[(i+1)%pts.length], dx=p1[0]-p0[0], dz=p1[1]-p0[1], len=Math.hypot(dx,dz);
         if (len >= 0.8) pushBox(dPos,dNor,dCol,(p0[0]+p1[0])*0.5,topY+0.42,(p0[1]+p1[1])*0.5,len,0.84,0.34,-Math.atan2(dz,dx),0.78,0.75,0.70);
       }
-      // Q128: Guaranteed interior rooftop props (never float off L/T/U arms!)
       if (area > 180) {
         const pPt = sampleSafeRoofPoint(pts, 2.2, rnd);
         if (pPt) pushBox(dPos,dNor,dCol,pPt[0],topY+1.15,pPt[1],3.6,2.3,2.8,0,0.72,0.70,0.68);
@@ -278,5 +305,5 @@ export function buildArchitecture({ buildings, parks, waters, lots, places, road
   const roofGeo=new THREE.BufferGeometry(); roofGeo.setAttribute('position',new THREE.Float32BufferAttribute(rPos,3));roofGeo.setAttribute('normal',new THREE.Float32BufferAttribute(rNor,3));roofGeo.setAttribute('color',new THREE.Float32BufferAttribute(rCol,3));roofGeo.setAttribute('uv',new THREE.Float32BufferAttribute(rUv,2));
   const detailGeo=new THREE.BufferGeometry(); detailGeo.setAttribute('position',new THREE.Float32BufferAttribute(dPos,3));detailGeo.setAttribute('normal',new THREE.Float32BufferAttribute(dNor,3));detailGeo.setAttribute('color',new THREE.Float32BufferAttribute(dCol,3));
   const awningGeo=new THREE.BufferGeometry(); awningGeo.setAttribute('position',new THREE.Float32BufferAttribute(aPos,3));awningGeo.setAttribute('normal',new THREE.Float32BufferAttribute(aNor,3));awningGeo.setAttribute('color',new THREE.Float32BufferAttribute(aCol,3));awningGeo.setAttribute('uv',new THREE.Float32BufferAttribute(aUv,2));
-  return{wallGeo,roofGeo,detailGeo,awningGeo,padGeos,aoSkirts,signGeos,spillGeos,meta,acceptedBoxes,count:cleanList.length,infCount,extraTrees,wssStats};
+  return{wallGeo,roofGeo,detailGeo,awningGeo,padGeos,aoSkirts,signGeos,spillGeos,meta,acceptedBoxes,count:cleanList.length,infCount,extraTrees,wssStats,m2Stats};
 }
