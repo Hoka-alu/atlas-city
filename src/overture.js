@@ -18,6 +18,12 @@ async function loadLibs() {
 }
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error('timeout')), ms))]);
 const parseJson = v => { if (!v) return null; if (typeof v === 'object') return v; try { return JSON.parse(v); } catch { return null; } };
+function parseSurface(pr) {
+  if (typeof pr.surface === 'string' && pr.surface) return pr.surface;
+  const rs = parseJson(pr.road_surface);
+  if (Array.isArray(rs) && rs[0]?.value) return String(rs[0].value);
+  return typeof rs === 'string' ? rs : '';
+}
 function getTiles(bbox, zoom) {
   const nw=lonLatToTile(bbox.north,bbox.west,zoom), se=lonLatToTile(bbox.south,bbox.east,zoom), out=[];
   for(let ty=Math.floor(nw.y);ty<=Math.floor(se.y);ty++) for(let tx=Math.floor(nw.x);tx<=Math.floor(se.x);tx++) out.push([tx,ty]);
@@ -45,9 +51,9 @@ function polyArea(pts){let a=0;for(let i=0;i<pts.length;i++){const p=pts[i],q=pt
 function centroid(pts){let x=0,z=0;for(const p of pts){x+=p[0];z+=p[1];}return[x/pts.length,z/pts.length];}
 
 export async function fetchPMTilesStack(bbox, proj, sizeM, onStatus) {
-  const out = { buildings:[], places:[], vida:[], parks:[], waters:[], transportMeta:[], status:{ovtB:'off',ovtP:'off',base:'off',trans:'off'} };
+  const out = { buildings:[], parts:[], places:[], parks:[], waters:[], transportMeta:[], status:{ovtB:'off',ovtP:'off',base:'off',trans:'off'} };
   let libs; try { libs = await withTimeout(loadLibs(), 8000); } catch { return out; }
-  onStatus?.('Streaming Overture buildings, places, base & lanes…');
+  onStatus?.('Streaming Overture v2 buildings, parts, places & lanes…');
   const half = sizeM * 0.55;
 
   const [bRes, pRes, baseRes, tRes] = await Promise.allSettled([
@@ -59,14 +65,29 @@ export async function fetchPMTilesStack(bbox, proj, sizeM, onStatus) {
 
   if (bRes.status==='fulfilled'&&bRes.value.ok) {
     for (const {layer,gj} of bRes.value.items) {
-      const g=gj.geometry, pr=gj.properties||{}, ring=g.type==='Polygon'?g.coordinates?.[0]:(g.type==='MultiPolygon'?g.coordinates?.[0]?.[0]:null);
+      const g=gj.geometry, pr=gj.properties||{};
+      if (pr.is_underground === true || pr.is_underground === 'true') continue;
+      const ring=g.type==='Polygon'?g.coordinates?.[0]:(g.type==='MultiPolygon'?g.coordinates?.[0]?.[0]:null);
       if(!ring||ring.length<4)continue; const pts=ringToLocal(ring,proj); if(pts.length<3)continue;
-      const [cx,cz]=centroid(pts); if(Math.abs(cx)>half||Math.abs(cz)>half)continue; const area=polyArea(pts); if(area<12)continue;
+      const [cx,cz]=centroid(pts); if(Math.abs(cx)>half||Math.abs(cz)>half)continue; const area=polyArea(pts); if(area<10)continue;
       const hRaw=Number(pr.height)||(Number(pr.num_floors)?Number(pr.num_floors)*3.25:0);
-      out.buildings.push({id:`OVT_${pr.id||Math.round(cx*10)}_${Math.round(cz*10)}`,pts,cx,cz,area,height:hRaw>=2.5&&hRaw<=220?hRaw:0,hasRealH:hRaw>=2.5,type:pr.class||pr.subtype||(layer==='building_part'?'commercial':'yes'),roof:pr.roof_shape||'flat',colorHint:pr.facade_color||'',source:layer==='building_part'?'ovt-part':'ovt'});
+      const minH=Number(pr.min_height)||(Number(pr.min_floor)?Number(pr.min_floor)*3.25:0);
+      const rec={
+        id:`OVT_${pr.id||Math.round(cx*10)}_${Math.round(cz*10)}`, rawId:pr.id||'',
+        buildingId:pr.building_id||'', hasParts:!!pr.has_parts,
+        pts,cx,cz,area,
+        height:hRaw>=2.5&&hRaw<=220?hRaw:0, minHeight:minH>0&&minH<200?minH:0, hasRealH:hRaw>=2.5,
+        type:pr.class||pr.subtype||(layer==='building_part'?'commercial':'yes'),
+        roof:pr.roof_shape||'', roofHeight:Number(pr.roof_height)||0,
+        roofMat:pr.roof_material||'', roofColor:pr.roof_color||'', roofDir:Number(pr.roof_direction)||null,
+        wallMat:pr.facade_material||'', wallColor:pr.facade_color||'', colorHint:pr.facade_color||'',
+        source:layer==='building_part'?'ovt-part':'ovt'
+      };
+      if (layer==='building_part') out.parts.push(rec); else out.buildings.push(rec);
     }
     out.buildings.sort((a,b)=>Math.hypot(a.cx,a.cz)-Math.hypot(b.cx,b.cz)); if(out.buildings.length>520)out.buildings.length=520;
-    out.status.ovtB=`ok:${out.buildings.length}`;
+    if(out.parts.length>360) out.parts.length=360;
+    out.status.ovtB=`ok:${out.buildings.length}+${out.parts.length}p`;
   }
   if (pRes.status==='fulfilled'&&pRes.value.ok) {
     for (const {gj} of pRes.value.items) {
@@ -87,11 +108,21 @@ export async function fetchPMTilesStack(bbox, proj, sizeM, onStatus) {
   }
   if (tRes.status==='fulfilled'&&tRes.value.ok) {
     for (const {gj} of tRes.value.items) {
-      if (gj.geometry?.type !== 'LineString') continue;
+      if (gj.geometry?.type !== 'LineString' || gj.geometry.coordinates.length < 2) continue;
       const pr = gj.properties || {};
-      if (pr.subtype === 'road' && out.transportMeta.length < 180) {
-        out.transportMeta.push({ cls: pr.class || '', lanes: Number(pr.lanes) || 0, oneway: pr.oneway || '', surface: pr.surface || '' });
-      }
+      if (pr.subtype !== 'road' || out.transportMeta.length >= 220) continue;
+      const coords = gj.geometry.coordinates, a = proj.toLocal(coords[0][1], coords[0][0]);
+      const midC = coords[Math.floor(coords.length * 0.5)], m = proj.toLocal(midC[1], midC[0]);
+      const b = proj.toLocal(coords[coords.length - 1][1], coords[coords.length - 1][0]);
+      if (Math.abs(m.x) > half + 15 || Math.abs(m.z) > half + 15) continue;
+      out.transportMeta.push({
+        cls: pr.class || '', subclass: pr.subclass || '',
+        lanes: Number(pr.lanes) || 0, oneway: pr.oneway || '', surface: parseSurface(pr),
+        cx: Number(m.x.toFixed(1)), cz: Number(m.z.toFixed(1)),
+        ax: Number(a.x.toFixed(1)), az: Number(a.z.toFixed(1)),
+        bx: Number(b.x.toFixed(1)), bz: Number(b.z.toFixed(1)),
+        len: Number(Math.hypot(b.x - a.x, b.z - a.z).toFixed(1))
+      });
     }
     out.status.trans = `ok:${out.transportMeta.length}`;
   }
