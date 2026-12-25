@@ -77,7 +77,7 @@ export class CityEngine3D {
     this.heatTex = new THREE.CanvasTexture(this.heatCanvas); this.heatTex.colorSpace = THREE.SRGBColorSpace; this.heatTex.magFilter = THREE.LinearFilter;
     this.heatMesh = null; this.roadMesh = null; this.wallMesh = null; this.hlGroup = null; this.roadHlGroup = null;
     this.pciBias = 0; this.selectedGenomeId = null; this.selectedRoadIdx = -1;
-    this._sampleFn = () => 0; this.acceptedBoxes = []; this.carInst = null; this._prevCars = [];
+    this._sampleFn = () => 0; this.acceptedBoxes = []; this.roadSegs = []; this.carInst = null; this._prevCars = [];
     this._tmpM = new THREE.Matrix4(); this._tmpP = new THREE.Vector3(); this._tmpQ = new THREE.Quaternion(); this._tmpS = new THREE.Vector3(); this._tmpE = new THREE.Euler();
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -163,7 +163,7 @@ export class CityEngine3D {
     this.infillOn=true; this.lastSnap=null; this.walkMode=false; this.walkStart={x:0,y:2,z:40,ang:0}; this.walkMove=0;
     this.buildingMeta=[]; this.pickMeshes=[]; this.summaryText='No snapshot loaded'; this._ctxLost=false;
 
-    const pb=document.querySelector('.topbar .badge'); if(pb) pb.textContent='M1 · WSS';
+    const pb=document.querySelector('.topbar .badge'); if(pb) pb.textContent='M2b · DATA';
     WorldCore.attachContextGuard(canvas, () => { this._ctxLost=true; }, () => { this._ctxLost=false; if(this.lastSnap) this.buildCity(this.lastSnap); });
     this.injectUI(); this.bindInspector(); this.syncThreeFromWorld();
     this.clock=new THREE.Clock(); this.frames=0; this.timer=0; this.smoothMs=16.6;
@@ -218,8 +218,8 @@ export class CityEngine3D {
     const card = document.getElementById('genomeCard'), rc = document.getElementById('roadCard'); if (rc) rc.style.display = 'none';
     if (!card || !dna) return; this.selectedGenomeId = dna.id; this.selectedRoadIdx = -1; this.highlightBuilding(meta, boxEntry);
     const flags = [dna.hasTank?'Tank':'', dna.hasRebar?'Rebar':'', dna.hasGrilles?'Grille':'', dna.hasDish?'Dish':''].filter(Boolean).join('·') || 'Minimal';
-    document.getElementById('gHead').textContent = `${dna.id} · ${meta.h.toFixed(1)}m · ${Math.round(meta.area)}m² · ${dna.finish}/${dna.roofType}`;
-    document.getElementById('gMeta').textContent = `Prof ${dna.prof} · Age ${dna.age} · SVF ${dna.svf} · ${flags}`;
+    document.getElementById('gHead').textContent = `${dna.id} · ${meta.h.toFixed(1)}m · ${Math.round(meta.area)}m² · ${meta.wallMat||dna.finish}/${meta.roofMode||dna.roofType}`;
+    document.getElementById('gMeta').textContent = `${meta.region||''} E${meta.epoch||'?'} · Obs:${meta.obsFlags||'Inf'} · P:${meta.partsCount||0} E:${meta.entCount||0} · Prof ${dna.prof} · Age ${dna.age} · ${flags}`;
     document.getElementById('gProf').value = dna.prof; document.getElementById('gAge').value = dna.age; card.style.display = 'flex';
   }
 
@@ -309,9 +309,14 @@ export class CityEngine3D {
       const bD = bHits.length ? bHits[0].distance : Infinity, rD = rHits.length ? rHits[0].distance : Infinity;
       if (rD < bD && rHits[0]?.face) { this.showRoadCard(Math.round(this.roadMesh.geometry.attributes.aRoadIdx.getX(rHits[0].face.a))); return; }
       if (bHits.length) {
-        const pt = bHits[0].point; let bestIdx = -1, bd = 40;
-        for (let i = 0; i < this.buildingMeta.length; i++) { const bm = this.buildingMeta[i], d = Math.hypot(pt.x - bm.cx, pt.z - bm.cz); if (d < bd) { bd = d; bestIdx = i; } }
-        if (bestIdx >= 0) this.showGenomeCard(this.genomes.getEffective(this.buildingMeta[bestIdx].src), this.buildingMeta[bestIdx], this.acceptedBoxes[bestIdx]);
+        let bestIdx = -1;
+        if (bHits[0].object === this.wallMesh && bHits[0].face && this.wallMesh.geometry.attributes.aBldgIdx) {
+          bestIdx = Math.round(this.wallMesh.geometry.attributes.aBldgIdx.getX(bHits[0].face.a));
+        } else {
+          const pt = bHits[0].point; let bd = 40;
+          for (let i = 0; i < this.buildingMeta.length; i++) { const bm = this.buildingMeta[i], d = Math.hypot(pt.x - bm.cx, pt.z - bm.cz); if (d < bd) { bd = d; bestIdx = i; } }
+        }
+        if (bestIdx >= 0 && this.buildingMeta[bestIdx]) this.showGenomeCard(this.genomes.getEffective(this.buildingMeta[bestIdx].src), this.buildingMeta[bestIdx], this.acceptedBoxes[bestIdx]);
       }
     });
   }
@@ -346,7 +351,7 @@ export class CityEngine3D {
   buildCity(snap) {
     this.lastSnap = snap; this.clearHighlight();
     while (this.root.children.length) { const o=this.root.children.pop(); o.traverse?.(ch=>{ch.geometry?.dispose?.();if(ch.isInstancedMesh)ch.dispose();}); }
-    this.lampPools=null; this.spillMesh=null; this.solarStripMesh=null; this.padMesh=null; this.heatMesh=null; this.roadMesh=null; this.wallMesh=null; this.life=null; this.carInst=null; this._prevCars=[]; this.buildingMeta=[]; this.acceptedBoxes=[]; this.pickMeshes=[];
+    this.lampPools=null; this.spillMesh=null; this.solarStripMesh=null; this.padMesh=null; this.heatMesh=null; this.roadMesh=null; this.wallMesh=null; this.life=null; this.carInst=null; this._prevCars=[]; this.buildingMeta=[]; this.acceptedBoxes=[]; this.roadSegs=[]; this.pickMeshes=[];
 
     const { terrain, buildings, roads, waters, parks, lots, walls, trees, places, meta } = snap;
     this.world.applyPatch({ lat: meta?.centerLat ?? 6.4297, lon: meta?.centerLon ?? 3.4255 });
@@ -388,6 +393,7 @@ export class CityEngine3D {
       clippedRuns.push({ r, run, dna });
       if(isVeh) for(let i=0;i<run.length-1;i++) roadSegs.push({ a:run[i], b:run[i+1], w:r.width, id:r.id, bridge:r.bridge, roadIdx:dna.idx });
     }
+    this.roadSegs = roadSegs;
 
     for(const{r,run,dna}of clippedRuns){
       const rank=r.rank??1, rOff=0.22+rank*0.022;
@@ -439,7 +445,7 @@ export class CityEngine3D {
     if(fenceGeos.length)this.root.add(new THREE.Mesh(mergeGeos(fenceGeos),this.fenceMat));
     if(gateGeos.length)this.root.add(new THREE.Mesh(mergeGeos(gateGeos),this.gateMat));
 
-    const arch=buildArchitecture({buildings,parks,waters,lots,places,roadSegs,sample,half,sizeM,centerLat:meta?.centerLat||0,centerLon:meta?.centerLon||0,infillOn:this.infillOn});
+    const arch=buildArchitecture({buildings,parks,waters,lots,places,roadSegs,sample,half,sizeM,centerLat:meta?.centerLat||0,centerLon:meta?.centerLon||0,infillOn:this.infillOn,field:this.field});
     this.buildingMeta=arch.meta; this.acceptedBoxes=arch.acceptedBoxes; autoTrees.push(...arch.extraTrees);
     this.genomes.clear(); for(const bm of arch.meta) this.genomes.registerBuilding(bm, this.field);
     // Attach live GPU Prof / Age / Damp attributes to walls!
@@ -471,11 +477,12 @@ export class CityEngine3D {
 
     this.life=buildStreetLife({paths:trafficPaths,signalNodes,poleSpots,propSpots,sample,half,isTropical,mats:this.lifeMats});
     this.root.add(this.life.group);
-    this.life.group.traverse(ch => { if (ch.isInstancedMesh && ch.material === this.lifeMats.car && ch.count > 0 && !this.carInst) this.carInst = ch; });
+    if (this.life.count > 0) this.life.group.traverse(ch => { if (ch.isInstancedMesh && ch.material === this.lifeMats.car && ch.count === this.life.count && !this.carInst) this.carInst = ch; });
 
     this.applyBiomeLook(); this.syncThreeFromWorld();
     const ws = arch.wssStats ? `WSS:${arch.wssStats.roofs}r/${arch.wssStats.bad}err` : '';
-    this.summaryText=`${arch.count} bldgs · ${ws} · AI:${bakeMs}ms`;
+    const m2 = arch.m2Stats ? `P:${arch.m2Stats.partsRendered} E:${arch.m2Stats.realEnts} R+${meta?.ovtRoadJoined||0}` : '';
+    this.summaryText=`${arch.count} bldgs · ${ws} · ${m2} · AI:${bakeMs}ms`;
     this.resetCamera();
   }
 
@@ -492,7 +499,18 @@ export class CityEngine3D {
         const px = this._tmpP.x, pz = this._tmpP.z, py = this._tmpP.y, prev = this._prevCars[i];
         const moved = prev ? Math.hypot(px - prev[0], pz - prev[1]) : 0; this._prevCars[i] = [px, pz];
         if (moved < 0.05 || moved > 8) continue;
-        const prof = this.field.sample(this.field.prof, px, pz), onDirt = (prof < 0.28 || this.pciBias < -0.45);
+        let rDna = null;
+        if (this.roadSegs?.length) {
+          let bestD2 = 36, bestR = -1;
+          for (let s = 0; s < this.roadSegs.length; s++) {
+            const sg = this.roadSegs[s], dx = sg.b[0]-sg.a[0], dz = sg.b[1]-sg.a[1], l2 = dx*dx+dz*dz || 1;
+            const t = Math.max(0, Math.min(1, ((px-sg.a[0])*dx+(pz-sg.a[1])*dz)/l2));
+            const ex = px-(sg.a[0]+t*dx), ez = pz-(sg.a[1]+t*dz), d2 = ex*ex+ez*ez;
+            if (d2 < bestD2) { bestD2 = d2; bestR = sg.roadIdx; }
+          }
+          if (bestR >= 0) rDna = this.dnaStore.getEffective(bestR);
+        }
+        const onDirt = rDna ? (rDna.surfType === 'laterite' || rDna.surfType === 'gravel' || (rDna.pci + this.pciBias) < 0.14) : (this.field.sample(this.field.prof, px, pz) < 0.28);
         if (onDirt || onWet > 0.22) this.trackBuf.stampWheel(px, pz, this._tmpE.y, 0.72, onDirt, onWet);
         if ((onDirt || f.dustFilm > 0.45 || onWet > 0.40) && Math.random() < (onDirt ? 0.55 : 0.22)) this.dustSys.emit(px - Math.sin(this._tmpE.y)*1.8, py, pz - Math.cos(this._tmpE.y)*1.8, -Math.sin(this._tmpE.y)*2, -Math.cos(this._tmpE.y)*2, onWet > 0.35);
       }
